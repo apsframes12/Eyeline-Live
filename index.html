@@ -100,6 +100,9 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 .out h3{margin:0;font-size:20px}
 .toast{position:fixed;left:50%;bottom:calc(120px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(20px);background:#262628;padding:10px 16px;border-radius:12px;font-size:14px;font-weight:700;opacity:0;transition:.25s;pointer-events:none;z-index:10;max-width:90vw;text-align:center}
 .toast.show{opacity:1;transform:translateX(-50%)}
+.box.searching{border:2px dashed rgba(255,255,255,.85);box-shadow:0 0 0 9999px rgba(0,0,0,.25)}
+.box.searching:before,.box.searching:after{border-color:rgba(255,255,255,.6)}
+.tag.searching{background:rgba(255,255,255,.9)}
 .tag{position:absolute;left:0;top:0;padding:4px 9px;border-radius:8px;background:var(--acc);color:#1a0a06;font-size:12px;font-weight:800;white-space:nowrap;pointer-events:none;transition:opacity .3s}
 .tilt{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);padding:6px 12px;border-radius:99px;background:rgba(0,0,0,.6);font-size:13px;font-weight:700;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);white-space:nowrap}
 .ai{position:absolute;right:12px;top:12px;padding:6px 11px;border-radius:99px;background:rgba(0,0,0,.6);font-size:12px;font-weight:700;color:var(--acc2);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
@@ -276,23 +279,36 @@ async function startLive() {
 let target = null, liveRes = null, busy = false, lastT = 0;
 const sp = { x: 0, y: 0, w: 0, h: 0, vx: 0, vy: 0, vw: 0, vh: 0, on: false };
 const iouN = (p, q) => { const ix = Math.max(0, Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x)), iy = Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y)); const a = ix * iy; return a / (p.w * p.h + q.w * q.h - a); };
+let lock = 'search', searchStart = 0, bestSoFar = null, stable = 0, challenge = 0, lastDet = 0, detRes = { objects: [], faces: [] };
+function resetLock() { lock = 'search'; searchStart = 0; bestSoFar = null; stable = 0; challenge = 0; }
 function liveAnalyze() {
   const VW = vid.videoWidth, VH = vid.videoHeight;
   if (!VW || busy) return;
   busy = true;
   try {
-    const det = Framer.detect(vid, VW, VH);
-    const res = Framer.analyze(vid, VW, VH, det, { M: 112, k: 1, live: true });
+    const now = performance.now();
+    if (now - lastDet > 420) { detRes = Framer.detect(vid, VW, VH); lastDet = now; }
+    const res = Framer.analyze(vid, VW, VH, detRes, { M: 96, k: 1, live: true });
     liveRes = res;
     const best = res.list[0];
     if (best) {
-      if (!target) target = best;
-      else {
+      best.label = res.label;
+      if (lock === 'search') {
+        // hunt for the best frame, but commit within about two seconds
+        if (!searchStart) searchStart = now;
+        if (bestSoFar) { const r = res.scoreOf(bestSoFar); bestSoFar = { ...bestSoFar, raw: r.raw, score: r.score, reasons: r.reasons, label: res.label }; }
+        if (!bestSoFar || best.raw > bestSoFar.raw) bestSoFar = best;
+        if (target && iouN(best, target) > 0.6) stable++; else stable = 0;
+        if (!target || best.raw > res.scoreOf(target).raw * 1.08 || iouN(best, target) > 0.6) target = best;
+        if (stable >= 3 || now - searchStart > 2000) { lock = 'locked'; if (bestSoFar.raw > res.scoreOf(target).raw) target = bestSoFar; challenge = 0; }
+      } else {
+        // locked: follow the subject, switch only for a clearly better frame that keeps winning
         const cur = res.scoreOf(target);
-        if (best.raw > cur.raw * 1.12 || iouN(best, target) > 0.6) target = best;
-        else target = { ...target, score: cur.score, reasons: cur.reasons };
+        if (iouN(best, target) > 0.5 && best.raw >= cur.raw * 0.97) { target = best; challenge = 0; }
+        else if (best.raw > cur.raw * 1.3) { if (++challenge >= 3) { target = best; challenge = 0; } }
+        else { challenge = 0; target = { ...target, score: cur.score, reasons: cur.reasons, label: res.label }; }
+        if (cur.raw < best.raw * 0.35) resetLock();
       }
-      target.label = res.label;
     }
     const th = $('tiltHint');
     if (res.tilt !== null && Math.abs(res.tilt) > 1.5) { th.hidden = false; th.textContent = `Tilted ${Math.abs(res.tilt).toFixed(1)}°. Level the phone`; }
@@ -314,14 +330,16 @@ function liveLoop(t) {
     const c = Math.max(fw / VW, fh / VH), ox = (fw - VW * c) / 2, oy = (fh - VH * c) / 2;
     const bx = ox + lb.x * VW * c, by = oy + lb.y * VH * c, bw = lb.w * VW * c, bh = lb.h * VH * c;
     Object.assign(liveBox.style, { left: bx + 'px', top: by + 'px', width: bw + 'px', height: bh + 'px', opacity: aiOn ? 1 : 0 });
-    const k = aiOn ? clamp(Math.min(fw / bw, fh / bh) * 0.92, 1, 4) : 1;
+    const k = aiOn ? clamp(Math.min(fw / bw, fh / bh) * 0.92, 1, lock === 'locked' ? 4 : 1.4) : 1;
     let tx = fw / 2 - k * (bx + bw / 2), ty = fh / 2 - k * (by + bh / 2);
     tx = clamp(tx, fw - k * fw, 0); ty = clamp(ty, fh - k * fh, 0);
     lz = { k: lz.k + (k - lz.k) * 0.08, tx: lz.tx + (tx - lz.tx) * 0.08, ty: lz.ty + (ty - lz.ty) * 0.08 };
     liveWrap.style.transform = `translate(${lz.tx}px,${lz.ty}px) scale(${lz.k})`;
     $('zoomBadge').textContent = lz.k.toFixed(1) + '×';
     const tag = $('liveTag');
-    tag.textContent = `${target.label || 'Subject'} · ${target.score}`;
+    const locked = lock === 'locked';
+    liveBox.classList.toggle('searching', !locked); tag.classList.toggle('searching', !locked);
+    tag.textContent = locked ? `Locked · ${target.label || 'Subject'} · ${target.score}` : 'Finding the shot…';
     const sx = lz.tx + lz.k * bx, sy = lz.ty + lz.k * by;
     tag.style.transform = `translate(${clamp(sx, 6, fw - 140)}px,${clamp(sy - 30, 6, fh - 30)}px)`;
     tag.style.opacity = aiOn ? 1 : 0;
@@ -329,7 +347,7 @@ function liveLoop(t) {
   requestAnimationFrame(liveLoop);
 }
 $('aiBtn').onclick = () => {
-  aiOn = !aiOn;
+  aiOn = !aiOn; resetLock();
   $('aiBtn').classList.toggle('on', aiOn);
   $('aiBtn').setAttribute('aria-pressed', aiOn);
   $('aiBtn').textContent = aiOn ? 'AI frame on' : 'AI frame off';
@@ -435,7 +453,7 @@ function pickSug(i) {
 }
 $('sugChips').onclick = e => { const c = e.target.closest('.chip'); if (c) pickSug(+c.dataset.i); };
 $('zoomBtn').onclick = () => { zoomed = !zoomed; applyZoom(); };
-$('revBack').onclick = () => show('cam');
+$('revBack').onclick = () => { resetLock(); show('cam'); };
 $('useFrame').onclick = () => { if (crop) openEditor(crop); };
 $('keepFull').onclick = () => openEditor({ x: 0, y: 0, w: W, h: H, a: 'Original' });
 
@@ -641,7 +659,7 @@ $('outSave').onclick = async () => {
   toast('Downloaded');
 };
 $('outAgain').onclick = () => { $('out').hidden = true; };
-$('outNew').onclick = () => { $('out').hidden = true; show('cam'); };
+$('outNew').onclick = () => { $('out').hidden = true; resetLock(); show('cam'); };
 
 addEventListener('resize', () => {
   if (!$('rev').hidden && W) { layoutRev(); wrap.style.transition = 'none'; placeRevBox(); requestAnimationFrame(() => wrap.style.transition = ''); }
