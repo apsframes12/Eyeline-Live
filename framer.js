@@ -278,7 +278,7 @@
       // no detected subject: find the window that holds the most interest compared with the ring around it,
       // so a thing with an outline (a tree, a lamp, a sculpture) wins over long lines that run off the frame
       let best = null;
-      const Sb = blur(S, w, h, Math.max(1, r2 >> 1)), TB = sat(Sb, w, h);
+      const Sb = blur(S, w, h, Math.max(1, r2 * 2)), TB = sat(Sb, w, h); // wide blur fills the inside of outlines
       const box = (x0, y0, x1, y1) => sumR(TB, x0, y0, x1, y1);
       for (const f of [0.04, 0.08, 0.14, 0.22, 0.32, 0.45]) for (const ar of [0.35, 0.55, 0.8, 1.15, 1.6, 2.4]) {
         const bw = Math.round(Math.sqrt(f * n * ar)), bh = Math.round(Math.sqrt(f * n / ar)), st = Math.max(1, Math.round(Math.min(w, h) / 30));
@@ -290,7 +290,7 @@
           const ringM = box(ox0, oy0, ox1, oy1) - inM, ringA = (ox1 - ox0) * (oy1 - oy0) - aIn;
           const dIn = inM / aIn, dRing = ringA > 0 ? ringM / ringA : 0;
           const cxn = (x + bw / 2) / w - 0.5, cyn = (y + bh / 2) / h - 0.5;
-          let sc2 = (dIn - 0.85 * dRing) * Math.pow(aIn, 0.4) * (1 - 0.35 * (cxn * cxn + cyn * cyn));
+          let sc2 = (dIn - 1.25 * dRing) * Math.pow(aIn, 0.45) * (1 - 0.35 * (cxn * cxn + cyn * cyn));
           if (focus) { if (focus[0] < x || focus[0] > x + bw || focus[1] < y || focus[1] > y + bh) continue; sc2 = Math.max(sc2, 1e-6) * (1.2 - Math.hypot((x + bw / 2 - focus[0]) / bw, (y + bh / 2 - focus[1]) / bh)); }
           if (!best || sc2 > best.s) best = { x, y, w: bw, h: bh, s: sc2 };
         }
@@ -605,6 +605,19 @@
     for (const c of top) { if (keep.every(q => iou(c, q) < 0.5)) keep.push(c); if (keep.length >= K) break; }
 
     /* describe the subject in plain words, from what it is and how the light falls on it */
+    let outdoor = false;
+    {
+      // open sky: a smooth blue or glowing band right across the top of the frame
+      let skyCols = 0;
+      const band = Math.max(1, Math.round(h * 0.15));
+      for (let x = 0; x < w; x++) {
+        let ok = 0;
+        for (let y = 0; y < band; y++) { const i = y * w + x, warm = A0[i] * 0.6 + B0[i] * 0.8; if (L0[i] > 60 && E[i] < meanE * 1.2 && (B0[i] < -6 || (warm > 20 && L0[i] > 110))) ok++; }
+        if (ok > band * 0.6) skyCols++;
+      }
+      if (skyCols > w * 0.75) outdoor = true;
+      if (subs.some(s => s.kind === 'weak' || ['tv', 'laptop', 'book', 'clock', 'cup', 'bottle', 'keyboard', 'mouse'].includes(s.label))) outdoor = false;
+    }
     function describe() {
       const x0 = clamp(Math.floor(G.x), 0, w - 1), y0 = clamp(Math.floor(G.y), 0, h - 1), x1 = clamp(Math.ceil(G.x + G.w), x0 + 1, w), y1 = clamp(Math.ceil(G.y + G.h), y0 + 1, h);
       let sl = 0, sa = 0, sb = 0, sch = 0, ev = 0, et = 0, cnt = 0, spc = 0, gpx = 0;
@@ -632,13 +645,16 @@
       if (gKind === 'people') noun = 'group';
       else if (gKind === 'face' || gKind === 'person') noun = 'person';
       else if (gKind !== 'blob' && group[0]) noun = nice(group[0].label).toLowerCase();
-      else if ((() => {
+      else if (outdoor && (() => {
         // a glowing sky over a dark land line: a ridge or skyline
         const mid = (y0 + y1) / 2;
         let up = 0, dn = 0, nu = 0, nd = 0;
         for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const v = L0[y * w + x]; if (y < mid) { up += v; nu++; } else { dn += v; nd++; } }
         return nu && nd && up / nu > dn / nd * 1.6 && dn / nd < 110;
       })()) { noun = vert > 0.5 ? 'skyline' : 'mountain ridge'; if (warmth > 8 || light === 'golden' || light === 'lit' || light === 'warm') light = 'sunlit'; }
+      else if (!outdoor) {
+        noun = edgeD < 0.55 ? 'wall' : sparkle > 0.03 && gpx / cnt > 0.2 ? 'tree' : sparkle > 0.08 && mLs < 140 ? 'lights' : gpx / cnt > 0.35 ? 'plant' : 'subject';
+      }
       else {
         const cy = (G.y + G.h / 2) / h, above = horizon !== null ? (G.y + G.h / 2) / h < horizon / h : cy < 0.4;
         const blue = mBs < -12, green = mAs < -8 && mBs > -10, earthy = mAs > 2 && mBs > 4 && mLs < 175;
@@ -656,6 +672,7 @@
       }
       if (noun === 'lights') light = light === 'backlit' ? '' : 'warm';
       if (noun === 'tree' && sparkle > 0.08) light = 'lit';
+      if (noun === 'subject' && !['backlit', 'golden', 'lit'].includes(light)) light = '';
       const name = (light && !(light === 'backlit' && noun === 'light') ? light + ' ' : '') + noun;
       // a short coaching line
       const short = noun.split(' ').slice(-1)[0];
