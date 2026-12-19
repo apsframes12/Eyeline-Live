@@ -130,7 +130,9 @@
     const S = new Float32Array(n);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const i = y * w + x, dx = x / w - 0.5, dy = y / h - 0.5;
-      const v = 0.45 * csN[i] + 0.35 * colN[i] + 0.2 * eN[i];
+      // photographers chase light: warm, lit surfaces pull the eye
+      const warmLit = clamp((A[i] * 0.6 + B[i] * 0.8 - 18) / 70, 0, 1) * clamp((L[i] - 80) / 110, 0, 1);
+      const v = 0.42 * csN[i] + 0.3 * colN[i] + 0.16 * eN[i] + 0.35 * warmLit;
       S[i] = Math.pow(v, 1.5) * (0.82 + 0.18 * (1 - (dx * dx + dy * dy) * 2));
     }
     // chaotic texture: lots of edges pointing every which way. It is clutter, not a subject.
@@ -538,6 +540,59 @@
     const keep = [];
     for (const c of top) { if (keep.every(q => iou(c, q) < 0.5)) keep.push(c); if (keep.length >= K) break; }
 
+    /* describe the subject in plain words, from what it is and how the light falls on it */
+    function describe() {
+      const x0 = clamp(Math.floor(G.x), 0, w - 1), y0 = clamp(Math.floor(G.y), 0, h - 1), x1 = clamp(Math.ceil(G.x + G.w), x0 + 1, w), y1 = clamp(Math.ceil(G.y + G.h), y0 + 1, h);
+      let sl = 0, sa = 0, sb = 0, sch = 0, ev = 0, et = 0, cnt = 0;
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+        const i = y * w + x; sl += L0[i]; sa += A0[i]; sb += B0[i]; sch += CH[i]; cnt++;
+        const e = E[i]; et += e; if (Math.abs(GX[i]) > 1.5 * Math.abs(GY[i])) ev += e;
+      }
+      const mLs = sl / cnt, mAs = sa / cnt, mBs = sb / cnt, chaos = sch / cnt, vert = et ? ev / et : 0, edgeD = et / cnt / (meanE + 1e-6);
+      // the light on it, compared with the frame around it
+      let around = 0, an = 0;
+      for (let y = Math.max(0, y0 - 6); y < Math.min(h, y1 + 6); y++) for (let x = Math.max(0, x0 - 6); x < Math.min(w, x1 + 6); x++) if (x < x0 || x >= x1 || y < y0 || y >= y1) { around += L0[y * w + x]; an++; }
+      around = an ? around / an : mL;
+      const warmth = mAs * 0.6 + mBs * 0.8;
+      let light = '';
+      if (mLs < around * 0.62 && around > 120) light = 'backlit';
+      else if (warmth > 22 && mLs > around * 1.05) light = mLs > 150 ? 'golden' : 'lit';
+      else if (warmth > 18) light = 'warm';
+      else if (mLs > around * 1.25) light = 'bright';
+      else if (mLs < around * 0.8) light = 'shadowed';
+      else if (warmth < -14) light = 'cool';
+      // what it is
+      let noun;
+      if (gKind === 'people') noun = 'group';
+      else if (gKind === 'face' || gKind === 'person') noun = 'person';
+      else if (gKind !== 'blob' && group[0]) noun = nice(group[0].label).toLowerCase();
+      else {
+        const cy = (G.y + G.h / 2) / h, above = horizon !== null ? (G.y + G.h / 2) / h < horizon / h : cy < 0.4;
+        const blue = mBs < -12, green = mAs < -8 && mBs > -10, earthy = mAs > 2 && mBs > 4 && mLs < 175;
+        if (above && !earthy && edgeD < 0.9) noun = warmth > 18 ? 'sky glow' : chaos > 0.25 ? 'clouds' : 'sky';
+        else if (blue && !above && vert < 0.45) noun = edgeD > 1.1 ? 'waves' : 'water';
+        else if (green) noun = chaos > 0.3 ? 'trees' : 'greenery';
+        else if (vert > 0.55 && chaos < 0.32 && edgeD > 0.9 && !earthy) noun = 'building';
+        else if (earthy && (G.h / h > 0.3 || vert > 0.5)) noun = G.h > G.w ? 'cliff face' : 'rock face';
+        else if (earthy) noun = mLs > 150 ? 'sand' : 'rocks';
+        else if (mLs > around * 1.6) noun = 'light';
+        else noun = 'detail';
+      }
+      const name = (light && !(light === 'backlit' && noun === 'light') ? light + ' ' : '') + noun;
+      // a short coaching line
+      const short = noun.split(' ').slice(-1)[0];
+      let hint;
+      if (light === 'golden' || light === 'lit' || light === 'warm') hint = `Beautiful light, hold the ${noun.includes('cliff') ? 'cliff edge' : short}`;
+      else if (light === 'backlit') hint = noun === 'person' || noun === 'group' ? 'Backlit, keep the bright sky behind them' : 'Backlit, keep the glow behind it';
+      else if (noun === 'person') hint = 'Give them room to look into';
+      else if (noun === 'group') hint = 'Keep every face in';
+      else if (noun === 'waves' || noun === 'water') hint = 'Let the shoreline lead in';
+      else if (noun.startsWith('sky') || noun === 'clouds') hint = 'Keep the horizon low';
+      else if (noun === 'building') hint = 'Keep the lines straight';
+      else hint = 'Hold steady, it fills the frame';
+      return { name, hint };
+    }
+    const desc = describe();
     const label = (() => {
       if (gKind === 'people') return group.filter(s => s.kind === 'person' || s.kind === 'face').length + ' people';
       if (gKind === 'face') return 'Face';
@@ -575,7 +630,7 @@
       reasons: reasons(c)
     }));
     return {
-      list: out, label, mode: status === 'ready' ? 'ai' : 'basic', tilt, horizon: horizon !== null ? horizon / h : null,
+      list: out, label, name: desc.name, hint: desc.hint, mode: status === 'ready' ? 'ai' : 'basic', tilt, horizon: horizon !== null ? horizon / h : null,
       subjects: subs.slice(0, 8).map(s => ({ x: s.x / w, y: s.y / h, w: s.w / w, h: s.h / h, label: nice(s.label), inGroup: group.includes(s) })),
       scoreOf(b) {
         let cw = Math.round(b.w * w), ch = Math.round(b.h * h);

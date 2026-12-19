@@ -103,6 +103,12 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 .box.searching{border:2px dashed rgba(255,255,255,.85);box-shadow:0 0 0 9999px rgba(0,0,0,.25)}
 .box.searching:before,.box.searching:after{border-color:rgba(255,255,255,.6)}
 .tag.searching{background:rgba(255,255,255,.9)}
+.grid3{position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,transparent calc(33.33% - .5px),rgba(255,255,255,.28) calc(33.33% - .5px),rgba(255,255,255,.28) calc(33.33% + .5px),transparent calc(33.33% + .5px),transparent calc(66.66% - .5px),rgba(255,255,255,.28) calc(66.66% - .5px),rgba(255,255,255,.28) calc(66.66% + .5px),transparent calc(66.66% + .5px)),linear-gradient(transparent calc(33.33% - .5px),rgba(255,255,255,.28) calc(33.33% - .5px),rgba(255,255,255,.28) calc(33.33% + .5px),transparent calc(33.33% + .5px),transparent calc(66.66% - .5px),rgba(255,255,255,.28) calc(66.66% - .5px),rgba(255,255,255,.28) calc(66.66% + .5px),transparent calc(66.66% + .5px))}
+.level{position:absolute;left:50%;top:50%;width:30%;height:2px;margin-left:-15%;background:rgba(255,255,255,.55);pointer-events:none;transition:background .2s}
+.level i{position:absolute;left:50%;top:-6px;width:2px;height:14px;margin-left:-1px;background:inherit}
+.level.ok{background:var(--acc)}
+.guide{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.guide line{stroke:var(--acc);stroke-width:2.5;stroke-dasharray:6 6;stroke-linecap:round}
 .tag{position:absolute;left:0;top:0;padding:4px 9px;border-radius:8px;background:var(--acc);color:#1a0a06;font-size:12px;font-weight:800;white-space:nowrap;pointer-events:none;transition:opacity .3s}
 .tilt{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);padding:6px 12px;border-radius:99px;background:rgba(0,0,0,.6);font-size:13px;font-weight:700;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);white-space:nowrap}
 .ai{position:absolute;right:12px;top:12px;padding:6px 11px;border-radius:99px;background:rgba(0,0,0,.6);font-size:12px;font-weight:700;color:var(--acc2);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
@@ -126,6 +132,9 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
   <div class="vf" id="vf">
     <div id="liveWrap" hidden><video id="vid" playsinline muted autoplay></video><div id="liveBox" class="box" style="opacity:0"></div></div>
     <div class="badge" id="zoomBadge" hidden>1.0×</div>
+    <div class="grid3" id="grid3" hidden></div>
+    <div class="level" id="level" hidden><i></i></div>
+    <svg class="guide" id="guide" hidden><line id="guideLine" x1="0" y1="0" x2="0" y2="0"/></svg>
     <div class="tag" id="liveTag" style="opacity:0"></div>
     <div class="ai" id="aiState" hidden></div>
     <div class="tilt" id="tiltHint" hidden></div>
@@ -209,6 +218,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
   <img id="outImg" alt="Your edited photo">
   <p id="outMsg"></p>
   <div class="acts" style="width:100%;max-width:420px">
+    <button id="outBorder">Add border</button>
     <button id="outSave" class="primary">Save to Photos</button>
   </div>
   <div class="acts" style="width:100%;max-width:420px;padding-top:0">
@@ -285,8 +295,9 @@ async function startLive() {
 let target = null, liveRes = null, busy = false, lastT = 0;
 const sp = { x: 0, y: 0, w: 0, h: 0, vx: 0, vy: 0, vw: 0, vh: 0, on: false };
 const iouN = (p, q) => { const ix = Math.max(0, Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x)), iy = Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y)); const a = ix * iy; return a / (p.w * p.h + q.w * q.h - a); };
+let liveTilt = null, alignedAt = 0, lockedAt = 0, lockStart = 0;
 let prevDet = { objects: [], faces: [] }, lastLook = 0, lock = 'search', searchStart = 0, bestSoFar = null, stable = 0, challenge = 0, lastDet = 0, detRes = { objects: [], faces: [] };
-function resetLock() { lock = 'search'; searchStart = 0; bestSoFar = null; stable = 0; challenge = 0; }
+function resetLock() { alignedAt = 0; lockedAt = 0; lockStart = performance.now(); lock = 'search'; searchStart = 0; bestSoFar = null; stable = 0; challenge = 0; }
 function liveAnalyze() {
   const VW = vid.videoWidth, VH = vid.videoHeight;
   if (!VW || busy) return;
@@ -304,7 +315,7 @@ function liveAnalyze() {
     liveRes = res;
     const best = res.list[0];
     if (best) {
-      best.label = res.label;
+      best.label = res.label; best.name = res.name; best.hint = res.hint;
       if (lock === 'search') {
         // hunt for the best frame, but commit within about two seconds
         if (!searchStart) searchStart = now;
@@ -312,13 +323,13 @@ function liveAnalyze() {
         if (!bestSoFar || best.raw > bestSoFar.raw) bestSoFar = best;
         if (target && iouN(best, target) > 0.6) stable++; else stable = 0;
         if (!target || best.raw > res.scoreOf(target).raw * 1.08 || iouN(best, target) > 0.6) target = best;
-        if (stable >= 3 || now - searchStart > 2000) { lock = 'locked'; if (bestSoFar.raw > res.scoreOf(target).raw) target = bestSoFar; challenge = 0; }
+        if (stable >= 3 || now - searchStart > 2000) { lock = 'locked'; lockedAt = now; if (bestSoFar.raw > res.scoreOf(target).raw) target = bestSoFar; challenge = 0; }
       } else {
         // locked: follow the subject, switch only for a clearly better frame that keeps winning
         const cur = res.scoreOf(target);
         if (iouN(best, target) > 0.5 && best.raw >= cur.raw * 0.97) { target = best; challenge = 0; }
         else if (best.raw > cur.raw * 1.3) { if (++challenge >= 3) { target = best; challenge = 0; } }
-        else { challenge = 0; target = { ...target, score: cur.score, reasons: cur.reasons, label: res.label }; }
+        else { challenge = 0; target = { ...target, score: cur.score, reasons: cur.reasons, label: res.label, name: res.name, hint: res.hint }; }
         if (cur.raw < best.raw * 0.35) resetLock();
       }
     }
@@ -329,9 +340,7 @@ function liveAnalyze() {
       vid.style.filter = AutoEdit.cssFilter(look);
       if (Framer.status !== 'loading') { aiState.hidden = false; aiState.textContent = `${look.scene} look`; }
     }
-    const th = $('tiltHint');
-    if (res.tilt !== null && Math.abs(res.tilt) > 1.5) { th.hidden = false; th.textContent = `Tilted ${Math.abs(res.tilt).toFixed(1)}°. Level the phone`; }
-    else th.hidden = true;
+    liveTilt = res.tilt;
   } catch (e) { console.warn(e); }
   busy = false;
 }
@@ -349,20 +358,51 @@ function liveLoop(t) {
     const c = Math.max(fw / VW, fh / VH), ox = (fw - VW * c) / 2, oy = (fh - VH * c) / 2;
     const bx = ox + lb.x * VW * c, by = oy + lb.y * VH * c, bw = lb.w * VW * c, bh = lb.h * VH * c;
     Object.assign(liveBox.style, { left: bx + 'px', top: by + 'px', width: bw + 'px', height: bh + 'px', opacity: aiOn ? 1 : 0 });
-    const k = aiOn ? clamp(Math.min(fw / bw, fh / bh) * 0.92, 1, lock === 'locked' ? 4 : 1.4) : 1;
+    const locked = lock === 'locked';
+    // guide the phone to the frame: zoom in once the frame sits in the middle, or after a few seconds anyway
+    const dxn = (bx + bw / 2 - fw / 2) / fw, dyn = (by + bh / 2 - fh / 2) / fh, off = Math.hypot(dxn, dyn);
+    const nowT = performance.now();
+    if (locked && off < 0.13) { if (!alignedAt) alignedAt = nowT; } else if (off > 0.2) alignedAt = 0;
+    const zoomIn = aiOn && locked && ((alignedAt && nowT - alignedAt > 350) || nowT - lockedAt > 4000);
+    const k = zoomIn ? clamp(Math.min(fw / bw, fh / bh) * 0.92, 1, 4) : 1;
     let tx = fw / 2 - k * (bx + bw / 2), ty = fh / 2 - k * (by + bh / 2);
     tx = clamp(tx, fw - k * fw, 0); ty = clamp(ty, fh - k * fh, 0);
     lz = { k: lz.k + (k - lz.k) * 0.08, tx: lz.tx + (tx - lz.tx) * 0.08, ty: lz.ty + (ty - lz.ty) * 0.08 };
     liveWrap.style.transform = `translate(${lz.tx}px,${lz.ty}px) scale(${lz.k})`;
     $('zoomBadge').textContent = lz.k.toFixed(1) + '×';
     const tag = $('liveTag');
-    const locked = lock === 'locked';
     liveBox.classList.toggle('searching', !locked); tag.classList.toggle('searching', !locked);
-    tag.textContent = locked ? `Locked · ${target.label || 'Subject'} · ${target.score}` : 'Finding the shot…';
+    const scx = lz.tx + lz.k * (bx + bw / 2), scy = lz.ty + lz.k * (by + bh / 2);
+    const arrows = ['→', '↘', '↓', '↙', '←', '↖', '↑', '↗'];
+    const arrow = arrows[(Math.round(Math.atan2(scy - fh / 2, scx - fw / 2) / (Math.PI / 4)) + 8) % 8];
+    tag.textContent = locked ? `${target.name || target.label || 'Subject'}${!zoomIn && off > 0.13 ? '  ' + arrow : ''}` : 'Finding your shot…';
     const sx = lz.tx + lz.k * bx, sy = lz.ty + lz.k * by;
-    tag.style.transform = `translate(${clamp(sx, 6, fw - 140)}px,${clamp(sy - 30, 6, fh - 30)}px)`;
+    tag.style.transform = `translate(${clamp(sx, 6, fw - 160)}px,${clamp(sy - 30, 6, fh - 30)}px)`;
     tag.style.opacity = aiOn ? 1 : 0;
+    // dashed guide from the middle of the view to the frame
+    const g = $('guide'), gl = $('guideLine');
+    g.hidden = !(aiOn && locked && !zoomIn && off > 0.13);
+    if (!g.hidden) { gl.setAttribute('x1', fw / 2); gl.setAttribute('y1', fh / 2); gl.setAttribute('x2', scx); gl.setAttribute('y2', scy); }
+    // coaching line
+    const dirs = [];
+    if (dxn > 0.08) dirs.push('right'); else if (dxn < -0.08) dirs.push('left');
+    if (dyn > 0.08) dirs.push('down'); else if (dyn < -0.08) dirs.push('up');
+    let coach;
+    if (!aiOn) coach = 'AI framing is off';
+    else if (!locked) coach = nowT - lockStart < 900 ? 'Let\u2019s find the frame…' : 'Finding your shot…';
+    else if (liveTilt !== null && Math.abs(liveTilt) > 1.5) coach = `Level the phone, it\u2019s tilted ${Math.abs(liveTilt).toFixed(1)}°`;
+    else if (!zoomIn && dirs.length) coach = `Move ${dirs.join(' and ')} toward the ${target.name || 'subject'}`;
+    else coach = target.hint || 'Hold steady';
+    $('camHint').textContent = coach;
   }
+  // level line follows the horizon
+  const lv = $('level');
+  if (live && aiOn) {
+    lv.hidden = false; $('grid3').hidden = false;
+    const tl = liveTilt === null ? 0 : liveTilt;
+    lv.style.transform = `rotate(${tl.toFixed(1)}deg)`;
+    lv.classList.toggle('ok', liveTilt === null || Math.abs(liveTilt) < 1.2);
+  } else { lv.hidden = true; $('grid3').hidden = true; }
   requestAnimationFrame(liveLoop);
 }
 $('autoBtn').onclick = () => {
@@ -492,11 +532,17 @@ const pv = $('pv'), pvCx = pv.getContext('2d', { willReadFrequently: true });
 const edStage = $('edStage');
 const SL = [['bri', 'Brightness'], ['con', 'Contrast'], ['sh', 'Shadows'], ['hl', 'Highlights'], ['vib', 'Vibrance'], ['sat', 'Saturation'], ['warm', 'Warmth'], ['fade', 'Fade']];
 const FL = [
-  ['Original', {}], ['Vivid', { sat: 35, con: 12 }], ['Golden', { warm: 28, sat: 12, bri: 4 }], ['Cool', { warm: -28, con: 6 }],
-  ['Film', { warm: 12, con: 10, sat: -12, fade: 30 }], ['Faded', { con: -15, fade: 55, sat: -10 }], ['Mono', { sat: -100, con: 8 }], ['Noir', { sat: -100, con: 40, bri: -6 }]
+  ['Original', {}],
+  ['Cine', { con: 10, sat: -10, fade: 12, ts: [-10, 2, 14], th: [14, 5, -10] }],
+  ['Honey', { warm: 16, sat: 6, fade: 8, th: [12, 6, -8], ts: [4, 0, -4] }],
+  ['Sienna', { warm: 10, sat: -20, con: 6, fade: 16, ts: [10, 3, -6] }],
+  ['Coast', { warm: -8, vib: 12, con: 6, ts: [-4, 3, 10], th: [2, 4, 6] }],
+  ['Vivid', { sat: 22, con: 12 }],
+  ['Mono', { sat: -100, con: 8 }], ['Noir', { sat: -100, con: 40, bri: -6 }]
 ];
 let adj = { bri: 0, con: 0, sh: 0, hl: 0, vib: 0, sat: 0, warm: 0, fade: 0 }, flt = 0, pvBase = null, tab = 'adj';
-let autoMode = true, auto = null, autoUse = true, autoKey = '', revDet = { objects: [], faces: [] };
+const LOOK_FOR = { Sunset: 'Honey', Landscape: 'Coast', Nature: 'Coast', Night: 'Cine', 'Flat light': 'Cine', Portrait: 'Sienna', 'Group portrait': 'Sienna', Food: 'Vivid', Bright: 'Coast', Backlit: 'Original', Everyday: 'Original' };
+let userLook = false, autoMode = true, auto = null, autoUse = true, autoKey = '', revDet = { objects: [], faces: [] };
 
 $('sliders').innerHTML = SL.map(([k, l]) => `<label class="sl" for="s-${k}"><span>${l}</span><input type="range" id="s-${k}" min="${k === 'fade' ? 0 : -100}" max="100" value="0"><output id="o-${k}">0</output></label>`).join('');
 for (const [k] of SL) $('s-' + k).addEventListener('input', e => { adj[k] = +e.target.value; $('o-' + k).textContent = adj[k]; schedule(); });
@@ -505,9 +551,9 @@ $('adjReset').onclick = () => { for (const [k] of SL) { adj[k] = 0; $('s-' + k).
 function params() {
   const f = FL[flt][1], A = auto && autoUse ? auto.params : { bri: 0, con: 0, sh: 0, hl: 0, vib: 0, sat: 0, warm: 0, fade: 0, bp: 0, wp: 255, gains: [1, 1, 1] };
   return {
-    bp: A.bp, wp: A.wp, gains: A.gains,
+    bp: A.bp, wp: A.wp, gains: A.gains, ts: f.ts, th: f.th,
     bri: A.bri + adj.bri + (f.bri || 0), con: A.con + adj.con + (f.con || 0), warm: A.warm + adj.warm + (f.warm || 0),
-    fade: clamp(A.fade + adj.fade + (f.fade || 0), 0, 100), sh: A.sh + adj.sh, hl: A.hl + adj.hl, vib: A.vib + adj.vib,
+    fade: clamp(A.fade + adj.fade + (f.fade || 0), 0, 100), sh: A.sh + adj.sh, hl: A.hl + adj.hl, vib: A.vib + adj.vib + (f.vib || 0),
     sat: Math.max(0, (1 + (A.sat + adj.sat) / 100) * (1 + (f.sat || 0) / 100))
   };
 }
@@ -522,6 +568,10 @@ function process(img, p) {
       let x = t * 255 + bri * 1.1;
       x = (x - 128) * cf + 128;
       x = x * (1 - fd * 0.22) + fd * 38;
+      // split toning: tint the shadows and the highlights separately
+      const tt = clamp(x / 255, 0, 1);
+      if (p.ts) x += p.ts[ch] * (1 - tt) * (1 - tt);
+      if (p.th) x += p.th[ch] * tt * tt;
       lut[v] = x + off;
     }
     return lut;
@@ -543,7 +593,11 @@ function process(img, p) {
 }
 function refreshAuto() {
   const key = [crop.x, crop.y, crop.w, crop.h].map(Math.round).join(',');
-  if (key !== autoKey) { autoKey = key; try { auto = AutoEdit.analyze(src, W, H, crop, revDet, 160); } catch (e) { auto = null; } }
+  if (key !== autoKey) {
+    autoKey = key;
+    try { auto = AutoEdit.analyze(src, W, H, crop, revDet, 160); } catch (e) { auto = null; }
+    if (auto && autoUse && !userLook) { const nm = LOOK_FOR[auto.scene] || 'Original'; flt = Math.max(0, FL.findIndex(f => f[0] === nm)); }
+  }
   const chip = $('autoChip');
   chip.classList.toggle('off', !autoUse);
   $('autoChipT').textContent = auto ? `Auto edit · ${auto.scene}` : 'Auto edit';
@@ -577,20 +631,20 @@ function buildThumbs() {
   [...$('fltRow').querySelectorAll('canvas')].forEach((c, i) => {
     const f = FL[i][1];
     const A = auto && autoUse ? auto.params : {};
-    const p = { bp: A.bp, wp: A.wp, gains: A.gains, sh: A.sh, hl: A.hl, vib: A.vib, bri: (A.bri || 0) + (f.bri || 0), con: (A.con || 0) + (f.con || 0), warm: (A.warm || 0) + (f.warm || 0), fade: (A.fade || 0) + (f.fade || 0), sat: (1 + (A.sat || 0) / 100) * (1 + (f.sat || 0) / 100) };
+    const p = { bp: A.bp, wp: A.wp, gains: A.gains, ts: f.ts, th: f.th, sh: A.sh, hl: A.hl, vib: (A.vib || 0) + (f.vib || 0), bri: (A.bri || 0) + (f.bri || 0), con: (A.con || 0) + (f.con || 0), warm: (A.warm || 0) + (f.warm || 0), fade: (A.fade || 0) + (f.fade || 0), sat: (1 + (A.sat || 0) / 100) * (1 + (f.sat || 0) / 100) };
     c.getContext('2d').putImageData(process(new ImageData(new Uint8ClampedArray(base.data), 120, 120), p), 0, 0);
   });
 }
 $('fltRow').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
-  flt = +b.dataset.i;
+  flt = +b.dataset.i; userLook = true;
   for (const x of $('fltRow').children) x.classList.toggle('on', x === b);
   schedule();
 };
 
 function openEditor(c, keep) {
   crop = { ...c };
-  if (!keep) { autoUse = true; flt = 0; for (const [k] of SL) { adj[k] = 0; $('s-' + k).value = 0; $('o-' + k).textContent = 0; } }
+  if (!keep) { autoUse = true; flt = 0; userLook = false; autoKey = ''; for (const [k] of SL) { adj[k] = 0; $('s-' + k).value = 0; $('o-' + k).textContent = 0; } }
   show('ed');
   setTab('adj');
   requestAnimationFrame(buildPreview);
@@ -678,16 +732,32 @@ cbox.addEventListener('pointerup', endDrag);
 cbox.addEventListener('pointercancel', endDrag);
 
 /* save */
-let lastUrl = null, lastFile = null, beforeUrl = null, outFrom = 'editor';
+let lastUrl = null, lastFile = null, beforeUrl = null, outFrom = 'editor', withBorder = false;
 async function renderFinal(fromAuto) {
   const c = document.createElement('canvas');
   try {
     c.width = Math.round(crop.w); c.height = Math.round(crop.h);
     const cx = c.getContext('2d', { willReadFrequently: true });
     cx.drawImage(src, crop.x, crop.y, crop.w, crop.h, 0, 0, c.width, c.height);
-    const before = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+    const sc = auto && autoUse ? auto.scene : '';
+    const look = FL[flt][0];
+    const bordered = q => {
+      if (!withBorder) return c;
+      const b = document.createElement('canvas'), pad = Math.round(c.width * 0.045), foot = Math.round(c.width * 0.13);
+      b.width = c.width + pad * 2; b.height = c.height + pad + foot;
+      const bx = b.getContext('2d');
+      bx.fillStyle = '#fff'; bx.fillRect(0, 0, b.width, b.height); bx.drawImage(q, pad, pad);
+      const d = new Date(), z = (W / crop.w).toFixed(1);
+      bx.fillStyle = '#111'; bx.textAlign = 'center';
+      bx.font = `700 ${Math.round(foot * 0.2)}px Manrope, system-ui, sans-serif`;
+      bx.fillText('Shot on Eyeline Live', b.width / 2, c.height + pad + foot * 0.45);
+      bx.fillStyle = '#777'; bx.font = `500 ${Math.round(foot * 0.15)}px Manrope, system-ui, sans-serif`;
+      bx.fillText([sc, look !== 'Original' ? look : '', z + '×', d.toLocaleDateString()].filter(Boolean).join('  ·  '), b.width / 2, c.height + pad + foot * 0.72);
+      return b;
+    };
+    const before = await new Promise(r => bordered(c).toBlob(r, 'image/jpeg', 0.85));
     cx.putImageData(process(cx.getImageData(0, 0, c.width, c.height), params()), 0, 0);
-    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+    const blob = await new Promise(r => bordered(c).toBlob(r, 'image/jpeg', 0.92));
     if (lastUrl) URL.revokeObjectURL(lastUrl);
     if (beforeUrl) URL.revokeObjectURL(beforeUrl);
     lastUrl = URL.createObjectURL(blob); beforeUrl = URL.createObjectURL(before);
@@ -695,8 +765,8 @@ async function renderFinal(fromAuto) {
     const d = new Date(), stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`;
     lastFile = new File([blob], `eyeline-${stamp}.jpg`, { type: 'image/jpeg' });
     outFrom = fromAuto ? 'auto' : 'editor';
-    const sc = auto && autoUse ? auto.scene : '';
-    $('outTitle').textContent = fromAuto ? (sc ? `${sc} · auto framed and edited` : 'Auto framed') : 'Your photo is ready';
+    $('outTitle').textContent = fromAuto ? (sc ? `${sc} · ${look !== 'Original' ? look + ' look' : 'auto edited'}` : 'Auto framed') : 'Your photo is ready';
+    $('outBorder').textContent = withBorder ? 'No border' : 'Add border';
     const notes = auto && autoUse && auto.notes.length ? auto.notes.join(' · ') + '. ' : '';
     $('outMsg').textContent = `${notes}Hold the photo to see the original. ${c.width} × ${c.height}.`;
     $('out').hidden = false;
@@ -712,6 +782,7 @@ $('saveBtn').onclick = async () => {
   btn.textContent = 'Save'; btn.disabled = false;
 };
 const showBefore = on => { if (beforeUrl && lastUrl) $('outImg').src = on ? beforeUrl : lastUrl; };
+$('outBorder').onclick = async () => { withBorder = !withBorder; await renderFinal(outFrom === 'auto'); };
 $('outImg').addEventListener('pointerdown', e => { e.preventDefault(); showBefore(true); });
 for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) $('outImg').addEventListener(ev, () => showBefore(false));
 $('outImg').addEventListener('contextmenu', e => e.preventDefault());
