@@ -285,7 +285,7 @@ async function startLive() {
 let target = null, liveRes = null, busy = false, lastT = 0;
 const sp = { x: 0, y: 0, w: 0, h: 0, vx: 0, vy: 0, vw: 0, vh: 0, on: false };
 const iouN = (p, q) => { const ix = Math.max(0, Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x)), iy = Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y)); const a = ix * iy; return a / (p.w * p.h + q.w * q.h - a); };
-let lastLook = 0, lock = 'search', searchStart = 0, bestSoFar = null, stable = 0, challenge = 0, lastDet = 0, detRes = { objects: [], faces: [] };
+let prevDet = { objects: [], faces: [] }, lastLook = 0, lock = 'search', searchStart = 0, bestSoFar = null, stable = 0, challenge = 0, lastDet = 0, detRes = { objects: [], faces: [] };
 function resetLock() { lock = 'search'; searchStart = 0; bestSoFar = null; stable = 0; challenge = 0; }
 function liveAnalyze() {
   const VW = vid.videoWidth, VH = vid.videoHeight;
@@ -293,7 +293,13 @@ function liveAnalyze() {
   busy = true;
   try {
     const now = performance.now();
-    if (now - lastDet > 420) { detRes = Framer.detect(vid, VW, VH); lastDet = now; }
+    if (now - lastDet > 420) {
+      // keep a detection only if it shows up twice in a row, or the detector is very sure
+      const raw = Framer.detect(vid, VW, VH), prev = prevDet;
+      const seen = o => o.score >= 0.75 || prev.objects.some(q => q.label === o.label && iouN(q, o) > 0.3);
+      detRes = { objects: raw.objects.filter(seen), faces: raw.faces };
+      prevDet = raw; lastDet = now;
+    }
     const res = Framer.analyze(vid, VW, VH, detRes, { M: 96, k: 1, live: true });
     liveRes = res;
     const best = res.list[0];

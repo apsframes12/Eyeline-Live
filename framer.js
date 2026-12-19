@@ -133,6 +133,14 @@
       const v = 0.45 * csN[i] + 0.35 * colN[i] + 0.2 * eN[i];
       S[i] = Math.pow(v, 1.5) * (0.82 + 0.18 * (1 - (dx * dx + dy * dy) * 2));
     }
+    // chaotic texture: lots of edges pointing every which way. It is clutter, not a subject.
+    const GXX = new Float32Array(n), GYY = new Float32Array(n), GXY = new Float32Array(n);
+    for (let i = 0; i < n; i++) { GXX[i] = GX[i] * GX[i]; GYY[i] = GY[i] * GY[i]; GXY[i] = GX[i] * GY[i]; }
+    const Jxx = blur(GXX, w, h, r2), Jyy = blur(GYY, w, h, r2), Jxy = blur(GXY, w, h, r2);
+    const CHr = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const tr = Jxx[i] + Jyy[i] + 1e-6, coh = Math.sqrt((Jxx[i] - Jyy[i]) ** 2 + 4 * Jxy[i] * Jxy[i]) / tr; CHr[i] = Math.sqrt(tr) * (1 - coh); }
+    const CH = norm(CHr);
+    for (let i = 0; i < n; i++) { CH[i] = Math.min(1, CH[i]); S[i] *= 1 - 0.55 * CH[i]; }
     let meanS = 0, meanE = 0, meanSH = 0;
     for (let i = 0; i < n; i++) { meanS += S[i]; meanE += E[i]; meanSH += SH[i]; }
     meanS /= n; meanE /= n; meanSH /= n;
@@ -166,6 +174,16 @@
       const b = clipBox(toMap(o)), a = (b.w * b.h) / n;
       if (a < 0.0015 || a > 0.97) continue;
       let kind = o.label === 'person' ? 'person' : ANIMALS.has(o.label) ? 'animal' : VEHICLES.has(o.label) ? 'vehicle' : WEAK.has(o.label) ? 'weak' : 'object';
+      // the small detector mistakes big structures (decks, walls, buildings) for trains, cars and boats
+      const minScore = { person: 0.4, animal: 0.5, vehicle: 0.62, object: 0.5, weak: 0.55 }[kind];
+      if (o.score < minScore) continue;
+      if (kind !== 'person' && kind !== 'animal' && a > (kind === 'vehicle' ? 0.3 : 0.4) && o.score < 0.8) continue;
+      if (kind !== 'person') {
+        const sal = boxStat(T0, b, meanS);
+        let ch = 0; for (let y = Math.floor(b.y); y < Math.min(h, b.y + b.h); y++) for (let x = Math.floor(b.x); x < Math.min(w, b.x + b.w); x++) ch += CH[y * w + x];
+        ch /= Math.max(1, Math.round(b.w) * Math.round(b.h));
+        if (sal < 0.85 || (ch > 0.42 && kind !== 'animal')) continue; // doesn't stand out, or is a messy jumble
+      }
       const s = { ...b, kind, label: o.label, score: o.score, face: null, head: null, gaze: 0, anchor: null };
       if (kind === 'person') {
         let best = null;
@@ -307,6 +325,11 @@
     const Sx = new Float32Array(n);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) Sx[y * w + x] = S[y * w + x] * x;
     const TSx = sat(Sx, w, h);
+    const sv = []; for (let i = 0; i < n; i += Math.max(1, n >> 11)) sv.push(S[i]); sv.sort((p, q) => p - q);
+    const s90 = sv[Math.floor(sv.length * 0.9)] || 1e-6;
+    const DEAD = new Float32Array(n);
+    for (let i = 0; i < n; i++) DEAD[i] = S[i] < 0.14 * s90 && E[i] < meanE * 0.7 ? 1 : 0;
+    const TD = sat(DEAD, w, h), TCH = sat(CH, w, h);
     const sum = (T, x0, y0, x1, y1) => T[y1 * W1 + x1] - T[y0 * W1 + x1] - T[y1 * W1 + x0] + T[y0 * W1 + x0];
     const inter = (b, x, y, cw, ch) => { const ix = Math.min(b.x + b.w, x + cw) - Math.max(b.x, x), iy = Math.min(b.y + b.h, y + ch) - Math.max(b.y, y); return ix > 0 && iy > 0 ? ix * iy : 0; };
     let gSalD = sum(TS, Math.floor(G.x), Math.floor(G.y), Math.min(w, Math.ceil(G.x + G.w)), Math.min(h, Math.ceil(G.y + G.h))) / Math.max(1, G.w * G.h);
@@ -315,7 +338,7 @@
     const minimal = bgAll / (gSalD + 1e-6) < 0.25;
     const targets = { face: 0.42, person: 0.58, people: 0.55, animal: 0.5, vehicle: 0.5, object: 0.48, weak: 0.4, blob: 0.45 };
     let tgt = targets[gKind] || 0.26;
-    if (minimal) tgt *= 0.82;
+    if (minimal) tgt *= 0.95;
     const lnT = Math.log(tgt);
     const groupHead = group.map(s => s.head).filter(Boolean);
     const headTop = groupHead.length ? Math.min(...groupHead.map(b => b.y)) : null;
@@ -425,13 +448,24 @@
       // 11. visual balance
       const mx = sAll > 0 ? (sum(TSx, x, y, x + cw, y + ch) / sAll - x) / cw : 0.5;
       const bal = 1 - 0.3 * Math.max(0, Math.abs(mx - 0.5) - 0.22) / 0.28;
-      // 12. keep enough pixels
+      // 12. dead space: empty bands along the edges and empty area overall
+      let dead = 1;
+      const bw = Math.max(1, Math.round(cw * 0.22)), bh = Math.max(1, Math.round(ch * 0.22));
+      const side = (x0, y0, x1, y1) => { const a2 = (x1 - x0) * (y1 - y0), q = (sum(TS, x0, y0, x1, y1) / a2) / (dens + 1e-6); if (q < 0.4) dead *= 0.68 + 0.32 * (q / 0.4); };
+      side(x, y, x + bw, y + ch); side(x + cw - bw, y, x + cw, y + ch); side(x, y, x + cw, y + bh); side(x, y + ch - bh, x + cw, y + ch);
+      const emptyFrac = sum(TD, x, y, x + cw, y + ch) / area;
+      dead *= Math.exp(-2.4 * Math.max(0, emptyFrac - 0.22));
+      // messy jumble left in the background
+      const chIn = gx1 > gx0 && gy1 > gy0 ? sum(TCH, gx0, gy0, gx1, gy1) : 0;
+      const chBg = Math.max(0, sum(TCH, x, y, x + cw, y + ch) - chIn) / bgA;
+      const mess = Math.exp(-1.3 * Math.max(0, chBg - 0.12));
+      // 13. keep enough pixels
       const s = Math.sqrt(area / n);
       const res = s < (live ? 0.24 : 0.17) ? Math.pow(s / (live ? 0.24 : 0.17), 0.8) : 1;
       // prefer the decisive, tighter frame when two crops are otherwise close
       const tight = Math.pow(1 - 0.55 * s, 0.6);
-      const total = Math.pow(comp, 1.5) * Math.pow(size, 0.9) * Math.pow(place, 0.8) * Math.pow(head, 0.6) * Math.pow(clutter, 0.8) * border * Math.pow(sep, 0.6) * Math.pow(expo, 0.5) * hz * ll * Math.pow(bal, 0.4) * res * tight;
-      if (parts) Object.assign(parts, { comp, cut, size, place, pp, u, v, head, clutter, sep: sepRaw, expo, hz, hzGood, llq, bal });
+      const total = Math.pow(comp, 1.5) * Math.pow(size, 0.9) * Math.pow(place, 0.8) * Math.pow(head, 0.6) * Math.pow(clutter, 0.8) * border * Math.pow(sep, 0.6) * Math.pow(expo, 0.5) * hz * ll * Math.pow(bal, 0.4) * res * tight * Math.pow(dead, 1.3) * mess;
+      if (parts) Object.assign(parts, { dead, mess, comp, cut, size, place, pp, u, v, head, clutter, sep: sepRaw, expo, hz, hzGood, llq, bal });
       return total;
     }
 
@@ -530,6 +564,8 @@
       if (headTop !== null && p.head >= 0.99) r.push([0.72, 'Good headroom']);
       if (p.size > 0.8) r.push([0.6 * p.size, 'Subject fills the frame well']);
       if (p.expo > 0.85) r.push([0.6, 'Good exposure']);
+      if (p.dead > 0.95) r.push([0.83, 'No empty dead space']);
+      if (p.mess > 0.95 && p.clutter > 0.6) r.push([0.74, 'Messy areas left out']);
       r.sort((a, b) => b[0] - a[0]);
       return r.slice(0, 3).map(q => q[1]);
     }
