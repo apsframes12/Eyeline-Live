@@ -302,6 +302,8 @@ async function startLive() {
 let target = null, liveRes = null, busy = false, lastT = 0;
 const sp = { x: 0, y: 0, w: 0, h: 0, vx: 0, vy: 0, vw: 0, vh: 0, on: false };
 const iouN = (p, q) => { const ix = Math.max(0, Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x)), iy = Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y)); const a = ix * iy; return a / (p.w * p.h + q.w * q.h - a); };
+// comfortable zoom: a photo keeps at least this many pixels on its long side, and the live view zooms 2.5x at most
+const MIN_PX = 1200;
 let autoShot = true, readyAt = 0, shotFired = false, readyAcc = 0, huntStart = performance.now();
 let liveTilt = null, alignedAt = 0, lockedAt = 0, lockStart = 0;
 let prevDet = { objects: [], faces: [] }, lastLook = 0, lock = 'search', searchStart = 0, bestSoFar = null, stable = 0, challenge = 0, lastDet = 0, detRes = { objects: [], faces: [] };
@@ -319,7 +321,7 @@ function liveAnalyze() {
       detRes = { objects: raw.objects.filter(seen), faces: raw.faces };
       prevDet = raw; lastDet = now;
     }
-    const res = Framer.analyze(vid, VW, VH, detRes, { M: 96, k: 1, live: true });
+    const res = Framer.analyze(vid, VW, VH, detRes, { M: 96, k: 1, live: true, minPx: MIN_PX });
     liveRes = res;
     const best = res.list[0];
     if (best) {
@@ -377,7 +379,8 @@ function liveLoop(t) {
     const nowT = performance.now();
     if (locked && off < 0.13) { if (!alignedAt) alignedAt = nowT; } else if (off > 0.2) alignedAt = 0;
     const zoomIn = aiOn && locked && ((alignedAt && nowT - alignedAt > 300) || nowT - lockedAt > 2500);
-    const k = zoomIn ? clamp(Math.min(fw / bw, fh / bh) * 0.92, 1, 4) : 1;
+    const zoomCap = clamp(Math.max(VW, VH) / MIN_PX, 1, 2.5);
+    const k = zoomIn ? clamp(Math.min(fw / bw, fh / bh) * 0.92, 1, zoomCap) : 1;
     let tx = fw / 2 - k * (bx + bw / 2), ty = fh / 2 - k * (by + bh / 2);
     tx = clamp(tx, fw - k * fw, 0); ty = clamp(ty, fh - k * fh, 0);
     lz = { k: lz.k + (k - lz.k) * 0.08, tx: lz.tx + (tx - lz.tx) * 0.08, ty: lz.ty + (ty - lz.ty) * 0.08 };
@@ -522,7 +525,7 @@ function review(seed, quick) {
     detCv.getContext('2d').drawImage(src, 0, 0, detCv.width, detCv.height);
     const det = Framer.detect(detCv, detCv.width, detCv.height);
     revDet = det; autoKey = '';
-    const res = Framer.analyze(src, W, H, det, { M: 176, k: 3 });
+    const res = Framer.analyze(src, W, H, det, { M: 176, k: 3, minPx: MIN_PX });
     revLabel = res.label;
     let found = res.list;
     if (seed) {
@@ -743,7 +746,7 @@ cbox.addEventListener('pointerdown', e => {
 });
 cbox.addEventListener('pointermove', e => {
   if (!drag) return;
-  const dx = (e.clientX - drag.px) / cf.k, dy = (e.clientY - drag.py) / cf.k, o = drag.c, minS = Math.min(W, H) * 0.08;
+  const dx = (e.clientX - drag.px) / cf.k, dy = (e.clientY - drag.py) / cf.k, o = drag.c, minS = Math.min(Math.min(W, H), Math.max(Math.min(W, H) * 0.08, MIN_PX * 0.6));
   if (drag.h === 'move') {
     crop = { ...o, x: clamp(o.x + dx, 0, W - o.w), y: clamp(o.y + dy, 0, H - o.h) };
   } else {

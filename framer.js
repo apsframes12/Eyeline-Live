@@ -95,6 +95,8 @@
   function analyze(src, sw, sh, det, opt) {
     opt = opt || {};
     const M = opt.M || 128, K = opt.k || 3, live = !!opt.live;
+    // never crop smaller than this many real pixels on the long side, so the photo stays sharp
+    const minPx = opt.minPx || 0;
     const sc = M / Math.max(sw, sh);
     const w = Math.max(24, Math.round(sw * sc)), h = Math.max(24, Math.round(sh * sc)), n = w * h, W1 = w + 1;
     cv.width = w; cv.height = h;
@@ -501,6 +503,7 @@
       for (let s = live ? 0.2 : 0.14; s <= 1.0001; s += live ? 0.07 : 0.04) {
         const cw = Math.round(maxW * s), ch = Math.round(cw / ar);
         if (cw < 10 || ch < 10 || cw > w || ch > h) continue;
+        if (Math.max(cw, ch) / sc < minPx && s < 0.999) continue;
         const xa = Math.max(0, Math.floor(anchor[0] - 0.9 * cw)), xb = Math.min(w - cw, Math.ceil(anchor[0] - 0.1 * cw));
         const ya = Math.max(0, Math.floor(anchor[1] - 0.9 * ch)), yb = Math.min(h - ch, Math.ceil(anchor[1] - 0.1 * ch));
         for (let y = ya; y <= yb; y += step) for (let x = xa; x <= xb; x += step) {
@@ -519,7 +522,7 @@
         const moves = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
         for (const [dx, dy, ds] of moves) {
           const cw = clamp(Math.round(c.w * (1 + ds * 0.04)), 10, w), ch = Math.round(cw / c.ar);
-          if (ch > h || ch < 10) continue;
+          if (ch > h || ch < 10 || Math.max(cw, ch) / sc < minPx) continue;
           const st = Math.max(1, Math.round(step / (round + 2)));
           const x = clamp(c.x + dx * st - (cw - c.w) / 2 | 0, 0, w - cw), y = clamp(c.y + dy * st - (ch - c.h) / 2 | 0, 0, h - ch);
           const v = score(x, y, cw, ch);
