@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Eyeline Live</title>
-<meta name="claude:search" content="Eyeline Live is a phone camera web app with a live viewfinder that finds the best shot in what you point at. It detects people, faces and objects on your device, scores thousands of crops for composition, highlights the strongest composition and zooms into it as you move, you tap the shutter to capture it, then lets you adjust the crop, light and color and save the result. It looks like a dark camera app with a big shutter button, an AI frame box and a simple photo editor with filters.">
+<meta name="claude:search" content="Eyeline Live is a phone camera web app that also edits each photo automatically for its scene. It is with a live viewfinder that finds the best shot in what you point at. It detects people, faces and objects on your device, scores thousands of crops for composition, highlights the strongest composition and zooms into it as you move, you tap the shutter to capture it, then lets you adjust the crop, light and color and save the result. It looks like a dark camera app with a big shutter button, an AI frame box and a simple photo editor with filters.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&display=swap" rel="stylesheet">
 <style>
@@ -106,6 +106,10 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 .tag{position:absolute;left:0;top:0;padding:4px 9px;border-radius:8px;background:var(--acc);color:#1a0a06;font-size:12px;font-weight:800;white-space:nowrap;pointer-events:none;transition:opacity .3s}
 .tilt{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);padding:6px 12px;border-radius:99px;background:rgba(0,0,0,.6);font-size:13px;font-weight:700;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);white-space:nowrap}
 .ai{position:absolute;right:12px;top:12px;padding:6px 11px;border-radius:99px;background:rgba(0,0,0,.6);font-size:12px;font-weight:700;color:var(--acc2);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.autochip{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:46px;padding:8px 14px;margin-bottom:6px;border-radius:12px;background:#2a1712;border:1.5px solid var(--acc);font-weight:800;font-size:14px;text-align:left}
+.autochip.off{background:var(--panel);border-color:transparent;color:var(--mute)}
+.autochip small{font-weight:600;color:var(--mute);font-size:12px}
+#outImg{-webkit-touch-callout:none}
 .why{display:flex;flex-wrap:wrap;gap:6px;padding:6px 14px 0;min-height:30px}
 .why span{font-size:12px;font-weight:700;padding:5px 9px;border-radius:8px;background:#1f1f22;color:var(--acc2)}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
@@ -117,7 +121,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 <section id="cam" class="screen">
   <div class="top">
     <div class="logo"><i></i><h1>Eyeline <span style="color:var(--acc)">Live</span></h1></div>
-    <button id="aiBtn" class="pill on" aria-pressed="true">AI frame on</button>
+    <div style="display:flex;gap:6px"><button id="aiBtn" class="pill on" aria-pressed="true">AI frame</button><button id="autoBtn" class="pill on" aria-pressed="true">Auto edit</button></div>
   </div>
   <div class="vf" id="vf">
     <div id="liveWrap" hidden><video id="vid" playsinline muted autoplay></video><div id="liveBox" class="box" style="opacity:0"></div></div>
@@ -191,6 +195,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
     <button class="reset" id="aiReset">Snap back to the AI frame</button>
   </div>
   <div class="panel" id="p-adj">
+    <button class="autochip" id="autoChip"><span id="autoChipT">Auto edit</span><small id="autoChipS">On</small></button>
     <div id="sliders"></div>
     <button class="reset" id="adjReset">Reset adjustments</button>
   </div>
@@ -207,7 +212,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
     <button id="outSave" class="primary">Save to Photos</button>
   </div>
   <div class="acts" style="width:100%;max-width:420px;padding-top:0">
-    <button id="outAgain">Edit more</button>
+    <button id="outAgain">Adjust</button>
     <button id="outNew">New photo</button>
   </div>
 </div>
@@ -215,6 +220,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 <div class="toast" id="toast"></div>
 
 <script src="framer.js"></script>
+<script src="autoedit.js"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -244,7 +250,7 @@ async function loadFile(file) {
     img.src = url;
     await img.decode();
     setSource(img, img.naturalWidth, img.naturalHeight);
-    review();
+    review(null, autoMode);
   } catch (e) {
     toast('That photo could not be opened. Try a JPEG or PNG.');
   } finally { URL.revokeObjectURL(url); }
@@ -279,7 +285,7 @@ async function startLive() {
 let target = null, liveRes = null, busy = false, lastT = 0;
 const sp = { x: 0, y: 0, w: 0, h: 0, vx: 0, vy: 0, vw: 0, vh: 0, on: false };
 const iouN = (p, q) => { const ix = Math.max(0, Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x)), iy = Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y)); const a = ix * iy; return a / (p.w * p.h + q.w * q.h - a); };
-let lock = 'search', searchStart = 0, bestSoFar = null, stable = 0, challenge = 0, lastDet = 0, detRes = { objects: [], faces: [] };
+let lastLook = 0, lock = 'search', searchStart = 0, bestSoFar = null, stable = 0, challenge = 0, lastDet = 0, detRes = { objects: [], faces: [] };
 function resetLock() { lock = 'search'; searchStart = 0; bestSoFar = null; stable = 0; challenge = 0; }
 function liveAnalyze() {
   const VW = vid.videoWidth, VH = vid.videoHeight;
@@ -309,6 +315,13 @@ function liveAnalyze() {
         else { challenge = 0; target = { ...target, score: cur.score, reasons: cur.reasons, label: res.label }; }
         if (cur.raw < best.raw * 0.35) resetLock();
       }
+    }
+    if (autoMode && now - lastLook > 1500) {
+      lastLook = now;
+      const bx = target ? { x: target.x * VW, y: target.y * VH, w: target.w * VW, h: target.h * VH } : null;
+      const look = AutoEdit.analyze(vid, VW, VH, bx, detRes, 56);
+      vid.style.filter = AutoEdit.cssFilter(look);
+      if (Framer.status !== 'loading') { aiState.hidden = false; aiState.textContent = `${look.scene} look`; }
     }
     const th = $('tiltHint');
     if (res.tilt !== null && Math.abs(res.tilt) > 1.5) { th.hidden = false; th.textContent = `Tilted ${Math.abs(res.tilt).toFixed(1)}°. Level the phone`; }
@@ -346,17 +359,23 @@ function liveLoop(t) {
   }
   requestAnimationFrame(liveLoop);
 }
+$('autoBtn').onclick = () => {
+  autoMode = !autoMode;
+  $('autoBtn').classList.toggle('on', autoMode);
+  $('autoBtn').setAttribute('aria-pressed', autoMode);
+  if (!autoMode) { vid.style.filter = 'none'; aiState.hidden = true; }
+  toast(autoMode ? 'Auto edit on: photos come out framed and edited' : 'Auto edit off: you pick the frame and edit');
+};
 $('aiBtn').onclick = () => {
   aiOn = !aiOn; resetLock();
   $('aiBtn').classList.toggle('on', aiOn);
   $('aiBtn').setAttribute('aria-pressed', aiOn);
-  $('aiBtn').textContent = aiOn ? 'AI frame on' : 'AI frame off';
 };
 $('shutter').onclick = () => {
   if (live && vid.videoWidth) {
     const seed = aiOn && lb ? { ...lb } : null;
     setSource(vid, vid.videoWidth, vid.videoHeight);
-    review(seed);
+    review(seed, autoMode);
   } else $('camIn').click();
 };
 $('camIn').onchange = e => { loadFile(e.target.files[0]); e.target.value = ''; };
@@ -364,7 +383,7 @@ $('libIn').onchange = e => { loadFile(e.target.files[0]); e.target.value = ''; }
 $('startBtn').onclick = () => startLive();
 vf.addEventListener('click', () => { if (live && vid.paused) vid.play().catch(() => {}); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && live && vid.paused) vid.play().catch(() => {}); });
-$('sampleBtn').onclick = () => { drawSample(); review(); };
+$('sampleBtn').onclick = () => { drawSample(); review(null, autoMode); };
 
 function drawSample() {
   const c = document.createElement('canvas'); c.width = 1600; c.height = 1200;
@@ -410,7 +429,7 @@ function applyZoom() {
 }
 const detCv = document.createElement('canvas');
 let revLabel = '';
-function review(seed) {
+function review(seed, quick) {
   show('rev');
   zoomed = false; crop = null; sugs = []; sugIdx = 0;
   wrap.style.transition = 'none'; wrap.style.transform = 'none'; revBox.style.opacity = 0;
@@ -424,6 +443,7 @@ function review(seed) {
     detCv.width = Math.round(W * ds); detCv.height = Math.round(H * ds);
     detCv.getContext('2d').drawImage(src, 0, 0, detCv.width, detCv.height);
     const det = Framer.detect(detCv, detCv.width, detCv.height);
+    revDet = det; autoKey = '';
     const res = Framer.analyze(src, W, H, det, { M: 176, k: 3 });
     revLabel = res.label;
     let found = res.list;
@@ -439,6 +459,10 @@ function review(seed) {
       $('sugChips').innerHTML = sugs.map((s, i) => `<button class="chip${i ? '' : ' on'}" data-i="${i}">${i ? 'Option ' + (i + 1) : 'Best shot'} · ${s.score}<small>${s.a}</small></button>`).join('');
       pickSug(0);
       $('revTitle').textContent = 'Found it';
+      if (quick) {
+        $('revTitle').textContent = 'Editing…';
+        setTimeout(async () => { if (!$('rev').hidden && crop) { refreshAuto(); await renderFinal(true); } }, 650);
+      }
       setTimeout(() => { zoomed = true; applyZoom(); }, 550);
     }, wait);
   }, 60);
@@ -460,45 +484,68 @@ $('keepFull').onclick = () => openEditor({ x: 0, y: 0, w: W, h: H, a: 'Original'
 /* ---------- editor ---------- */
 const pv = $('pv'), pvCx = pv.getContext('2d', { willReadFrequently: true });
 const edStage = $('edStage');
-const SL = [['bri', 'Brightness'], ['con', 'Contrast'], ['sat', 'Saturation'], ['warm', 'Warmth'], ['fade', 'Fade']];
+const SL = [['bri', 'Brightness'], ['con', 'Contrast'], ['sh', 'Shadows'], ['hl', 'Highlights'], ['vib', 'Vibrance'], ['sat', 'Saturation'], ['warm', 'Warmth'], ['fade', 'Fade']];
 const FL = [
   ['Original', {}], ['Vivid', { sat: 35, con: 12 }], ['Golden', { warm: 28, sat: 12, bri: 4 }], ['Cool', { warm: -28, con: 6 }],
   ['Film', { warm: 12, con: 10, sat: -12, fade: 30 }], ['Faded', { con: -15, fade: 55, sat: -10 }], ['Mono', { sat: -100, con: 8 }], ['Noir', { sat: -100, con: 40, bri: -6 }]
 ];
-let adj = { bri: 0, con: 0, sat: 0, warm: 0, fade: 0 }, flt = 0, pvBase = null, tab = 'adj';
+let adj = { bri: 0, con: 0, sh: 0, hl: 0, vib: 0, sat: 0, warm: 0, fade: 0 }, flt = 0, pvBase = null, tab = 'adj';
+let autoMode = true, auto = null, autoUse = true, autoKey = '', revDet = { objects: [], faces: [] };
 
 $('sliders').innerHTML = SL.map(([k, l]) => `<label class="sl" for="s-${k}"><span>${l}</span><input type="range" id="s-${k}" min="${k === 'fade' ? 0 : -100}" max="100" value="0"><output id="o-${k}">0</output></label>`).join('');
 for (const [k] of SL) $('s-' + k).addEventListener('input', e => { adj[k] = +e.target.value; $('o-' + k).textContent = adj[k]; schedule(); });
 $('adjReset').onclick = () => { for (const [k] of SL) { adj[k] = 0; $('s-' + k).value = 0; $('o-' + k).textContent = 0; } schedule(); };
 
 function params() {
-  const f = FL[flt][1];
+  const f = FL[flt][1], A = auto && autoUse ? auto.params : { bri: 0, con: 0, sh: 0, hl: 0, vib: 0, sat: 0, warm: 0, fade: 0, bp: 0, wp: 255, gains: [1, 1, 1] };
   return {
-    bri: adj.bri + (f.bri || 0), con: adj.con + (f.con || 0), warm: adj.warm + (f.warm || 0), fade: Math.min(100, adj.fade + (f.fade || 0)),
-    sat: (1 + adj.sat / 100) * (1 + (f.sat || 0) / 100)
+    bp: A.bp, wp: A.wp, gains: A.gains,
+    bri: A.bri + adj.bri + (f.bri || 0), con: A.con + adj.con + (f.con || 0), warm: A.warm + adj.warm + (f.warm || 0),
+    fade: clamp(A.fade + adj.fade + (f.fade || 0), 0, 100), sh: A.sh + adj.sh, hl: A.hl + adj.hl, vib: A.vib + adj.vib,
+    sat: Math.max(0, (1 + (A.sat + adj.sat) / 100) * (1 + (f.sat || 0) / 100))
   };
 }
 function process(img, p) {
-  const lr = new Uint8ClampedArray(256), lg = new Uint8ClampedArray(256), lb2 = new Uint8ClampedArray(256);
-  const cf = 1 + p.con / 100, fd = p.fade / 100;
-  for (let v = 0; v < 256; v++) {
-    let x = v + p.bri * 1.1;
-    x = (x - 128) * cf + 128;
-    x = x * (1 - fd * 0.22) + fd * 38;
-    lr[v] = x + p.warm * 0.35; lg[v] = x + p.warm * 0.06; lb2[v] = x - p.warm * 0.35;
-  }
-  const d = img.data, s = p.sat, n = d.length;
-  if (Math.abs(s - 1) < 1e-3) {
+  const bp = p.bp || 0, wp = p.wp || 255, gains = p.gains || [1, 1, 1], sh = (p.sh || 0) / 100, hl = (p.hl || 0) / 100;
+  const cf = 1 + (p.con || 0) / 100, fd = (p.fade || 0) / 100, bri = p.bri || 0, wm = p.warm || 0;
+  const luts = [0, 1, 2].map(ch => {
+    const lut = new Uint8ClampedArray(256), off = ch === 0 ? wm * 0.35 : ch === 1 ? wm * 0.06 : -wm * 0.35;
+    for (let v = 0; v < 256; v++) {
+      let t = clamp((v * gains[ch] - bp) / Math.max(1, wp - bp), 0, 1);
+      t = t + sh * t * (1 - t) * (1 - t) * 1.6 - hl * t * t * (1 - t) * 1.6;
+      let x = t * 255 + bri * 1.1;
+      x = (x - 128) * cf + 128;
+      x = x * (1 - fd * 0.22) + fd * 38;
+      lut[v] = x + off;
+    }
+    return lut;
+  });
+  const [lr, lg, lb2] = luts, d = img.data, s = p.sat === undefined ? 1 : p.sat, vib = (p.vib || 0) / 100, n = d.length;
+  if (Math.abs(s - 1) < 1e-3 && Math.abs(vib) < 1e-3) {
     for (let i = 0; i < n; i += 4) { d[i] = lr[d[i]]; d[i + 1] = lg[d[i + 1]]; d[i + 2] = lb2[d[i + 2]]; }
   } else {
     for (let i = 0; i < n; i += 4) {
       const r = lr[d[i]], g = lg[d[i + 1]], b = lb2[d[i + 2]], l = 0.299 * r + 0.587 * g + 0.114 * b;
-      d[i] = l + (r - l) * s; d[i + 1] = l + (g - l) * s; d[i + 2] = l + (b - l) * s;
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b), sc = mx ? (mx - mn) / mx : 0;
+      // vibrance lifts dull colours more than strong ones and goes easy on skin tones
+      const skin = r > g && g > b && r - b > 20 && sc < 0.6 && sc > 0.15;
+      const k = s * (1 + vib * (1 - sc) * (skin ? 0.45 : 1));
+      d[i] = l + (r - l) * k; d[i + 1] = l + (g - l) * k; d[i + 2] = l + (b - l) * k;
     }
   }
   return img;
 }
+function refreshAuto() {
+  const key = [crop.x, crop.y, crop.w, crop.h].map(Math.round).join(',');
+  if (key !== autoKey) { autoKey = key; try { auto = AutoEdit.analyze(src, W, H, crop, revDet, 160); } catch (e) { auto = null; } }
+  const chip = $('autoChip');
+  chip.classList.toggle('off', !autoUse);
+  $('autoChipT').textContent = auto ? `Auto edit · ${auto.scene}` : 'Auto edit';
+  $('autoChipS').textContent = autoUse ? (auto && auto.notes.length ? auto.notes.join(', ') : 'On') : 'Off';
+}
+$('autoChip').onclick = () => { autoUse = !autoUse; refreshAuto(); schedule(); };
 function buildPreview() {
+  refreshAuto();
   const maxS = Math.min(1600, Math.max(edStage.clientWidth, edStage.clientHeight) * Math.min(2, devicePixelRatio || 1));
   const s = Math.min(1, maxS / Math.max(crop.w, crop.h));
   pv.width = Math.max(1, Math.round(crop.w * s)); pv.height = Math.max(1, Math.round(crop.h * s));
@@ -523,7 +570,8 @@ function buildThumbs() {
   $('fltRow').innerHTML = FL.map(([n], i) => `<button data-i="${i}" class="${i === flt ? 'on' : ''}"><canvas width="120" height="120"></canvas>${n}</button>`).join('');
   [...$('fltRow').querySelectorAll('canvas')].forEach((c, i) => {
     const f = FL[i][1];
-    const p = { bri: f.bri || 0, con: f.con || 0, warm: f.warm || 0, fade: f.fade || 0, sat: 1 + (f.sat || 0) / 100 };
+    const A = auto && autoUse ? auto.params : {};
+    const p = { bp: A.bp, wp: A.wp, gains: A.gains, sh: A.sh, hl: A.hl, vib: A.vib, bri: (A.bri || 0) + (f.bri || 0), con: (A.con || 0) + (f.con || 0), warm: (A.warm || 0) + (f.warm || 0), fade: (A.fade || 0) + (f.fade || 0), sat: (1 + (A.sat || 0) / 100) * (1 + (f.sat || 0) / 100) };
     c.getContext('2d').putImageData(process(new ImageData(new Uint8ClampedArray(base.data), 120, 120), p), 0, 0);
   });
 }
@@ -534,8 +582,9 @@ $('fltRow').onclick = e => {
   schedule();
 };
 
-function openEditor(c) {
+function openEditor(c, keep) {
   crop = { ...c };
+  if (!keep) { autoUse = true; flt = 0; for (const [k] of SL) { adj[k] = 0; $('s-' + k).value = 0; $('o-' + k).textContent = 0; } }
   show('ed');
   setTab('adj');
   requestAnimationFrame(buildPreview);
@@ -623,33 +672,43 @@ cbox.addEventListener('pointerup', endDrag);
 cbox.addEventListener('pointercancel', endDrag);
 
 /* save */
-let lastUrl = null, lastFile = null;
-$('saveBtn').onclick = async () => {
-  const btn = $('saveBtn');
-  btn.textContent = 'Saving…'; btn.disabled = true;
-  await new Promise(r => setTimeout(r, 30));
+let lastUrl = null, lastFile = null, beforeUrl = null, outFrom = 'editor';
+async function renderFinal(fromAuto) {
   const c = document.createElement('canvas');
   try {
     c.width = Math.round(crop.w); c.height = Math.round(crop.h);
     const cx = c.getContext('2d', { willReadFrequently: true });
     cx.drawImage(src, crop.x, crop.y, crop.w, crop.h, 0, 0, c.width, c.height);
+    const before = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
     cx.putImageData(process(cx.getImageData(0, 0, c.width, c.height), params()), 0, 0);
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
     if (lastUrl) URL.revokeObjectURL(lastUrl);
-    lastUrl = URL.createObjectURL(blob);
+    if (beforeUrl) URL.revokeObjectURL(beforeUrl);
+    lastUrl = URL.createObjectURL(blob); beforeUrl = URL.createObjectURL(before);
     $('outImg').src = lastUrl;
     const d = new Date(), stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}`;
     lastFile = new File([blob], `eyeline-${stamp}.jpg`, { type: 'image/jpeg' });
-    $('outTitle').textContent = 'Your photo is ready';
-    $('outMsg').textContent = `${c.width} × ${c.height}. Tap Save to Photos, or press and hold the photo.`;
+    outFrom = fromAuto ? 'auto' : 'editor';
+    const sc = auto && autoUse ? auto.scene : '';
+    $('outTitle').textContent = fromAuto ? (sc ? `${sc} · auto framed and edited` : 'Auto framed') : 'Your photo is ready';
+    const notes = auto && autoUse && auto.notes.length ? auto.notes.join(' · ') + '. ' : '';
+    $('outMsg').textContent = `${notes}Hold the photo to see the original. ${c.width} × ${c.height}.`;
     $('out').hidden = false;
   } catch (e) {
     toast('Saving failed. Try a smaller photo.');
-  } finally {
-    c.width = c.height = 0;
-    btn.textContent = 'Save'; btn.disabled = false;
-  }
+  } finally { c.width = c.height = 0; }
+}
+$('saveBtn').onclick = async () => {
+  const btn = $('saveBtn');
+  btn.textContent = 'Saving…'; btn.disabled = true;
+  await new Promise(r => setTimeout(r, 30));
+  await renderFinal(false);
+  btn.textContent = 'Save'; btn.disabled = false;
 };
+const showBefore = on => { if (beforeUrl && lastUrl) $('outImg').src = on ? beforeUrl : lastUrl; };
+$('outImg').addEventListener('pointerdown', e => { e.preventDefault(); showBefore(true); });
+for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) $('outImg').addEventListener(ev, () => showBefore(false));
+$('outImg').addEventListener('contextmenu', e => e.preventDefault());
 $('outSave').onclick = async () => {
   if (!lastFile) return;
   try {
@@ -658,7 +717,7 @@ $('outSave').onclick = async () => {
   const a = document.createElement('a'); a.href = lastUrl; a.download = lastFile.name; document.body.appendChild(a); a.click(); a.remove();
   toast('Downloaded');
 };
-$('outAgain').onclick = () => { $('out').hidden = true; };
+$('outAgain').onclick = () => { $('out').hidden = true; if (outFrom === 'auto') openEditor(crop, true); };
 $('outNew').onclick = () => { $('out').hidden = true; resetLock(); show('cam'); };
 
 addEventListener('resize', () => {
