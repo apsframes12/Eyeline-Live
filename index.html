@@ -10,6 +10,7 @@
 <style>
 :root{color-scheme:dark;--bg:#0b0b0c;--ink:#f4f1ec;--mute:#9a968f;--panel:#17171a;--line:#2a2a2e;--acc:#ff5a3c;--acc2:#ffd9cf}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Manrope,system-ui,-apple-system,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
 button,label.btn{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
@@ -363,18 +364,25 @@ const vid = $('vid'), liveWrap = $('liveWrap'), liveBox = $('liveBox'), vf = $('
 let live = false, aiOn = true, lb = null, lz = { k: 1, tx: 0, ty: 0 }, lastAn = 0;
 async function startLive() {
   try {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      $('emptyH').textContent = 'Open this in Safari';
+      $('emptyP').textContent = 'This browser can\u2019t use the camera. Copy the link and open it in Safari to get the live view. The shutter still takes photos here.';
+      return;
+    }
+    if (live) { try { await vid.play(); } catch (err) {} return; }
     const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 4032 }, height: { ideal: 3024 } } });
-    vid.srcObject = stream;
-    await vid.play();
-    live = true;
     liveWrap.hidden = false; $('vfEmpty').hidden = true;
+    vid.setAttribute('playsinline', ''); vid.setAttribute('webkit-playsinline', ''); vid.muted = true;
+    vid.srcObject = stream;
+    try { await vid.play(); } catch (err) { /* iOS may need a tap; the Start camera button retries */ }
+    live = true;
     $('camHint').textContent = 'Hold steady. Tap the shutter when the box locks on.';
     $('zoomBadge').hidden = false;
     requestAnimationFrame(liveLoop);
   } catch (e) {
+    liveWrap.hidden = true; $('vfEmpty').hidden = false;
     $('emptyH').textContent = 'Camera is off';
-    $('emptyP').textContent = 'Allow camera access for this site in your browser settings, then tap Start camera. You can still snap a photo with the shutter.';
+    $('emptyP').textContent = 'Tap Start camera and choose Allow. If you opened this inside another app, open it in Safari instead. You can still snap a photo with the shutter.';
   }
 }
 function liveLoop(t) {
@@ -415,6 +423,8 @@ $('shutter').onclick = () => {
 $('camIn').onchange = e => { loadFile(e.target.files[0]); e.target.value = ''; };
 $('libIn').onchange = e => { loadFile(e.target.files[0]); e.target.value = ''; };
 $('startBtn').onclick = () => startLive();
+vf.addEventListener('click', () => { if (live && vid.paused) vid.play().catch(() => {}); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && live && vid.paused) vid.play().catch(() => {}); });
 $('sampleBtn').onclick = () => { drawSample(); review(); };
 
 function drawSample() {
