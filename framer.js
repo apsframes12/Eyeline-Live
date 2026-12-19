@@ -12,6 +12,7 @@
   const ANIMALS = new Set(['bird', 'cat', 'dog', 'horse', 'sheep', 'cow', 'elephant', 'bear', 'zebra', 'giraffe']);
   const VEHICLES = new Set(['bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train', 'truck', 'boat']);
   const WEAK = new Set(['dining table', 'bed', 'couch', 'chair', 'bench', 'toilet', 'tv', 'refrigerator', 'oven', 'sink']);
+  const FOODS = new Set(['banana', 'apple', 'sandwich', 'orange', 'broccoli', 'carrot', 'hot dog', 'pizza', 'donut', 'cake', 'bowl', 'cup']);
   const LIVELY = new Set(['potted plant', 'vase', 'teddy bear', 'cake', 'kite', 'umbrella']); // detailed by nature, not messy
   const NICE = { person: 'Person', 'cell phone': 'Phone', 'sports ball': 'Ball', 'wine glass': 'Glass', 'hot dog': 'Hot dog', 'teddy bear': 'Teddy bear' };
   const nice = l => NICE[l] || (l ? l[0].toUpperCase() + l.slice(1) : 'Subject');
@@ -132,10 +133,28 @@
     // sparkle: small points of light (fairy lights, city lights, reflections) draw the eye
     const spk = new Float32Array(n);
     // isolated points only: brighter than their close neighbours and than the wider area, inside a darker surround
-    for (let i = 0; i < n; i++) if (L0[i] > 135 && L0[i] - Lb1[i] > 10 && L0[i] - Lb2[i] > 20 && Lb2[i] < 150 && A0[i] * 0.5 + B0[i] > 10) spk[i] = Math.min(1, (L0[i] - Lb2[i] - 20) / 30 + 0.4);
+    const darkScene = mL < 120;
+    for (let i = 0; i < n; i++) if (darkScene && L0[i] > 135 && L0[i] - Lb1[i] > 10 && L0[i] - Lb2[i] > 20 && Lb2[i] < 120 && A0[i] * 0.5 + B0[i] > 10) spk[i] = Math.min(1, (L0[i] - Lb2[i] - 20) / 30 + 0.4);
     const SP = norm(blur(spk, w, h, Math.max(2, r2)));
     for (let i = 0; i < n; i++) SP[i] = Math.min(1, SP[i]);
     const SH = blur(lap, w, h, r1);
+    // background prior: the edges of a photo are mostly background, so colours unlike every edge stand out.
+    // Each side is checked on its own, so a subject that touches one or two edges still counts.
+    const BND = new Float32Array(n);
+    {
+      const Ls = blur(L, w, h, r1), As = blur(A, w, h, r1), Bs = blur(B, w, h, r1);
+      const band = Math.max(2, Math.round(Math.min(w, h) * 0.06)), sides = [];
+      const pick = (x0, y0, x1, y1) => { const out = [], stp = Math.max(1, Math.round(((x1 - x0) * (y1 - y0)) / 60)); let k = 0; for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (k++ % stp === 0) { const i = y * w + x; out.push([Ls[i], As[i] * 1.4, Bs[i] * 1.4]); } return out; };
+      sides.push(pick(0, 0, w, band), pick(0, h - band, w, h), pick(0, 0, band, h), pick(w - band, 0, w, h));
+      const d4 = new Float32Array(4);
+      for (let i = 0; i < n; i++) {
+        const c0 = Ls[i], c1 = As[i] * 1.4, c2 = Bs[i] * 1.4;
+        for (let sd = 0; sd < 4; sd++) { let best = 1e9; for (const q of sides[sd]) { const e = (c0 - q[0]) ** 2 + (c1 - q[1]) ** 2 + (c2 - q[2]) ** 2; if (e < best) best = e; } d4[sd] = Math.sqrt(best); }
+        const srt = Array.from(d4).sort((a, b) => a - b);
+        BND[i] = 0.6 * srt[1] + 0.4 * srt[2];
+      }
+    }
+    const bndN = norm(blur(BND, w, h, r1));
     const S = new Float32Array(n);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const i = y * w + x, dx = x / w - 0.5, dy = y / h - 0.5;
@@ -143,7 +162,7 @@
       const detail = clamp(eN[i] * 2.2 - 0.15, 0, 1);
       const warmLit = clamp((A[i] * 0.6 + B[i] * 0.8 - 18) / 70, 0, 1) * clamp((L[i] - 80) / 110, 0, 1) * detail;
       const v = (0.42 * csN[i] + 0.3 * colN[i] + 0.16 * eN[i] + 0.2 * warmLit + 0.5 * SP[i]) * (0.35 + 0.65 * detail);
-      S[i] = Math.pow(v, 1.5) * (0.82 + 0.18 * (1 - (dx * dx + dy * dy) * 2));
+      S[i] = Math.pow(0.5 * Math.min(1, bndN[i]) * (0.6 + 0.4 * detail) + 0.5 * v, 1.5) * (0.82 + 0.18 * (1 - (dx * dx + dy * dy) * 2));
     }
     // chaotic texture: lots of edges pointing every which way. It is clutter, not a subject.
     const GXX = new Float32Array(n), GYY = new Float32Array(n), GXY = new Float32Array(n);
@@ -191,12 +210,13 @@
       // the small detector mistakes big structures (decks, walls, buildings) for trains, cars and boats
       const minScore = LIVELY.has(o.label) ? 0.27 : { person: 0.4, animal: 0.5, vehicle: 0.62, object: 0.5, weak: 0.55 }[kind];
       if (o.score < minScore) continue;
-      if (kind !== 'person' && kind !== 'animal' && a > (kind === 'vehicle' ? 0.3 : 0.4) && o.score < 0.8) continue;
+      if (kind !== 'person' && kind !== 'animal' && !FOODS.has(o.label) && !LIVELY.has(o.label) && a > (kind === 'vehicle' ? 0.3 : 0.4) && o.score < 0.8) continue;
       if (kind !== 'person') {
         const sal = boxStat(T0, b, meanS);
         let ch = 0; for (let y = Math.floor(b.y); y < Math.min(h, b.y + b.h); y++) for (let x = Math.floor(b.x); x < Math.min(w, b.x + b.w); x++) ch += CH[y * w + x];
         ch /= Math.max(1, Math.round(b.w) * Math.round(b.h));
-        if (sal < 0.85 || (ch > 0.42 && kind !== 'animal' && !LIVELY.has(o.label))) continue; // doesn't stand out, or is a messy jumble
+        const known = FOODS.has(o.label) || LIVELY.has(o.label);
+        if ((sal < 0.85 && !(known && a > 0.25)) || (ch > 0.42 && kind !== 'animal' && !known)) continue; // doesn't stand out, or is a messy jumble
       }
       const s = { ...b, kind, label: o.label, score: o.score, face: null, head: null, gaze: 0, anchor: null };
       if (kind === 'person') {
@@ -237,7 +257,8 @@
     if (subs.length && subs[0].imp > 0.05 && (!focus || focusHit)) {
       const p = subs[0]; group = [p]; G = { x: p.x, y: p.y, w: p.w, h: p.h };
       for (const s of subs.slice(1)) {
-        if (s.imp < 0.45 * p.imp) continue;
+        const sameFamily = (k1, k2) => k1 === k2 || ((k1 === 'person' || k1 === 'face') && (k2 === 'person' || k2 === 'face'));
+        if (s.imp < (sameFamily(s.kind, p.kind) || (s.kind === 'animal' && p.kind === 'animal') ? 0.25 : 0.45) * p.imp) continue;
         const gap = Math.max(0, Math.max(G.x, s.x) - Math.min(G.x + G.w, s.x + s.w), Math.max(G.y, s.y) - Math.min(G.y + G.h, s.y + s.h));
         if (gap > 0.22 * Math.max(w, h)) continue;
         group.push(s);
@@ -259,7 +280,7 @@
       let best = null;
       const Sb = blur(S, w, h, Math.max(1, r2 >> 1)), TB = sat(Sb, w, h);
       const box = (x0, y0, x1, y1) => sumR(TB, x0, y0, x1, y1);
-      for (const f of [0.05, 0.09, 0.15, 0.24, 0.34]) for (const ar of [0.7, 1, 1.4]) {
+      for (const f of [0.04, 0.08, 0.14, 0.22, 0.32, 0.45]) for (const ar of [0.35, 0.55, 0.8, 1.15, 1.6, 2.4]) {
         const bw = Math.round(Math.sqrt(f * n * ar)), bh = Math.round(Math.sqrt(f * n / ar)), st = Math.max(1, Math.round(Math.min(w, h) / 30));
         if (bw >= w || bh >= h) continue;
         const rw = Math.max(2, Math.round(bw * 0.25)), rh = Math.max(2, Math.round(bh * 0.25));
@@ -279,7 +300,7 @@
       let m = 0;
       const colM = new Float64Array(G.w), rowM = new Float64Array(G.h);
       for (let y = 0; y < G.h; y++) for (let x = 0; x < G.w; x++) { const v = Sb[(G.y + y) * w + G.x + x]; colM[x] += v; rowM[y] += v; m += v; }
-      const span = arr => { let c = 0, a0 = 0, a1 = arr.length - 1; for (let i = 0; i < arr.length; i++) { c += arr[i]; if (c < m * 0.06) a0 = i + 1; } c = 0; for (let i = arr.length - 1; i >= 0; i--) { c += arr[i]; if (c < m * 0.06) a1 = i - 1; } return [a0, Math.max(a0, a1)]; };
+      const span = arr => { let c = 0, a0 = 0, a1 = arr.length - 1; for (let i = 0; i < arr.length; i++) { c += arr[i]; if (c < m * 0.03) a0 = i + 1; } c = 0; for (let i = arr.length - 1; i >= 0; i--) { c += arr[i]; if (c < m * 0.03) a1 = i - 1; } return [a0, Math.max(a0, a1)]; };
       const [cx0, cx1] = span(colM), [cy0, cy1] = span(rowM);
       G = clipBox({ x: G.x + cx0, y: G.y + cy0, w: cx1 - cx0 + 1, h: cy1 - cy0 + 1 });
       let m2 = 0, mx2 = 0, my2 = 0;
@@ -373,6 +394,9 @@
     const targets = { face: 0.42, person: 0.58, people: 0.55, animal: 0.5, vehicle: 0.5, object: 0.48, weak: 0.4, blob: 0.45 };
     let tgt = targets[gKind] || 0.26;
     if (minimal) tgt *= 0.95;
+    // a big subject is the picture: frame around it rather than inside it
+    const gFrac = (G.w * G.h) / n;
+    if (gFrac > 0.3) tgt = Math.max(tgt, Math.min(0.8, gFrac * 1.15));
     const lnT = Math.log(tgt);
     const groupHead = group.map(s => s.head).filter(Boolean);
     const headTop = groupHead.length ? Math.min(...groupHead.map(b => b.y)) : null;
@@ -380,7 +404,10 @@
 
     function score(x, y, cw, ch, parts) {
       const area = cw * ch;
-      const u = (anchor[0] - x) / cw, v = (anchor[1] - y) / ch;
+      let u = (anchor[0] - x) / cw, v = (anchor[1] - y) / ch;
+      // a whole person or a whole group in frame is placed by their body, not by their eyes
+      let bodyShot = false;
+      if ((gKind === 'person' || gKind === 'people') && G.y + G.h < h * 0.985 && inter(G, x, y, cw, ch) / (G.w * G.h) > 0.93 && G.h / ch > 0.6) { u = (G.x + G.w / 2 - x) / cw; v = (G.y + G.h / 2 - y) / ch; bodyShot = true; }
       // 1. completeness: nothing important cut off
       let comp = 1, cut = '';
       for (const s of subs) {
@@ -396,7 +423,10 @@
             if (f < 0.97) {
               const yc = (y + ch - s.y) / s.h;
               if (yc < 0.98) {
-                if ((yc > 0.3 && yc < 0.42) || (yc > 0.5 && yc < 0.62) || (yc > 0.65 && yc < 0.72)) { comp *= 0.96; cut = yc < 0.45 ? 'chest' : yc < 0.63 ? 'waist' : 'thigh'; }
+                // a person with arms or legs spread (wide box) is a full-body shot: don't cut them
+                const spread = s.w / s.h > 0.6;
+                if (!s.face || spread) comp *= spread ? 0.35 : 0.6;
+                else if ((yc > 0.3 && yc < 0.42) || (yc > 0.5 && yc < 0.62) || (yc > 0.65 && yc < 0.72)) { comp *= 0.96; cut = yc < 0.45 ? 'chest' : yc < 0.63 ? 'waist' : 'thigh'; }
                 else if (yc > 0.74 && yc < 0.84) comp *= 0.55;
                 else if (yc > 0.86) comp *= 0.45;
                 else comp *= 0.75;
@@ -407,17 +437,18 @@
           } else if (f > 0.12 && f < 0.9) comp *= 0.78;
         } else if (s.kind !== 'face') {
           const f = inter(s, x, y, cw, ch) / (s.w * s.h);
-          if (inG) { if (f < 0.95) comp *= 0.25 + 0.75 * f * f * f; }
+          if (inG) { if (f < 0.95) comp *= 0.1 + 0.9 * f ** 4; }
           else if (f > 0.15 && f < 0.85) comp *= 0.92 - 0.22 * clamp(s.imp / maxImp, 0, 1);
         }
       }
-      if (gKind === 'blob') { const f = inter(G, x, y, cw, ch) / (G.w * G.h); comp *= 0.4 + 0.6 * f * f; }
+      if (gKind === 'blob') { const f = inter(G, x, y, cw, ch) / (G.w * G.h); if (f < 0.97) comp *= 0.15 + 0.85 * f ** 4; }
       if (comp < 0.04) return 0;
       // 2. subject size
       const aG = inter(G, x, y, cw, ch), r = aG / area;
       const size = Math.exp(-((Math.log(r + 1e-4) - lnT) ** 2) / (2 * 0.5 * 0.5));
       // 3. placement on power points, with room in the direction a face looks
-      const pts = hasFace || gKind === 'person' || gKind === 'people'
+      const pts = bodyShot ? [[0.5, 0.5, 1], [0.5, 0.55, 1], [1 / 3, 0.5, 0.9], [2 / 3, 0.5, 0.9]]
+        : hasFace || gKind === 'person' || gKind === 'people'
         ? [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [0.5, 0.33, 0.92], [1 / 3, 0.4, 0.9], [2 / 3, 0.4, 0.9]]
         : [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [1 / 3, 2 / 3, 1], [2 / 3, 2 / 3, 1], [0.5, 0.5, 0.78], [0.5, 1 / 3, 0.8], [0.5, 2 / 3, 0.8]];
       let place = 0.12, pp = null;
@@ -677,7 +708,7 @@
       reasons: reasons(c)
     }));
     return {
-      list: out, label, name: desc.name, hint: desc.hint, mode: status === 'ready' ? 'ai' : 'basic', tilt, horizon: horizon !== null ? horizon / h : null,
+      list: out, label, name: desc.name, hint: desc.hint, subject: { x: G.x / w, y: G.y / h, w: G.w / w, h: G.h / h }, mode: status === 'ready' ? 'ai' : 'basic', tilt, horizon: horizon !== null ? horizon / h : null,
       subjects: subs.slice(0, 8).map(s => ({ x: s.x / w, y: s.y / h, w: s.w / w, h: s.h / h, label: nice(s.label), inGroup: group.includes(s) })),
       scoreOf(b) {
         let cw = Math.round(b.w * w), ch = Math.round(b.h * h);
