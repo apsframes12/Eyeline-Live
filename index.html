@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Eyeline Live</title>
-<meta name="claude:search" content="Eyeline Live is a phone camera web app with a live viewfinder that finds the best shot in what you point at. It scans the scene on your device, highlights the strongest composition and zooms into it as you move, you tap the shutter to capture it, then lets you adjust the crop, light and color and save the result. It looks like a dark camera app with a big shutter button, an AI frame box and a simple photo editor with filters.">
+<meta name="claude:search" content="Eyeline Live is a phone camera web app with a live viewfinder that finds the best shot in what you point at. It detects people, faces and objects on your device, scores thousands of crops for composition, highlights the strongest composition and zooms into it as you move, you tap the shutter to capture it, then lets you adjust the crop, light and color and save the result. It looks like a dark camera app with a big shutter button, an AI frame box and a simple photo editor with filters.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&display=swap" rel="stylesheet">
 <style>
@@ -100,6 +100,11 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 .out h3{margin:0;font-size:20px}
 .toast{position:fixed;left:50%;bottom:calc(120px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(20px);background:#262628;padding:10px 16px;border-radius:12px;font-size:14px;font-weight:700;opacity:0;transition:.25s;pointer-events:none;z-index:10;max-width:90vw;text-align:center}
 .toast.show{opacity:1;transform:translateX(-50%)}
+.tag{position:absolute;left:0;top:0;padding:4px 9px;border-radius:8px;background:var(--acc);color:#1a0a06;font-size:12px;font-weight:800;white-space:nowrap;pointer-events:none;transition:opacity .3s}
+.tilt{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);padding:6px 12px;border-radius:99px;background:rgba(0,0,0,.6);font-size:13px;font-weight:700;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);white-space:nowrap}
+.ai{position:absolute;right:12px;top:12px;padding:6px 11px;border-radius:99px;background:rgba(0,0,0,.6);font-size:12px;font-weight:700;color:var(--acc2);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.why{display:flex;flex-wrap:wrap;gap:6px;padding:6px 14px 0;min-height:30px}
+.why span{font-size:12px;font-weight:700;padding:5px 9px;border-radius:8px;background:#1f1f22;color:var(--acc2)}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
@@ -114,6 +119,9 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
   <div class="vf" id="vf">
     <div id="liveWrap" hidden><video id="vid" playsinline muted autoplay></video><div id="liveBox" class="box" style="opacity:0"></div></div>
     <div class="badge" id="zoomBadge" hidden>1.0×</div>
+    <div class="tag" id="liveTag" style="opacity:0"></div>
+    <div class="ai" id="aiState" hidden></div>
+    <div class="tilt" id="tiltHint" hidden></div>
     <div class="empty" id="vfEmpty">
       <div>
         <div class="frame"><b></b></div>
@@ -153,6 +161,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
     <div class="badge" id="revBadge" hidden></div>
   </div>
   <div class="chips" id="sugChips"></div>
+  <div class="why" id="why"></div>
   <div class="acts">
     <button id="keepFull">Keep full</button>
     <button id="useFrame" class="primary">Use this frame</button>
@@ -202,6 +211,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 
 <div class="toast" id="toast"></div>
 
+<script src="framer.js"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -210,128 +220,6 @@ const toastEl = $('toast');
 let toastT;
 function toast(msg) { toastEl.textContent = msg; toastEl.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => toastEl.classList.remove('show'), 2400); }
 function show(id) { for (const s of ['cam', 'rev', 'ed']) $(s).hidden = s !== id; }
-
-/* ---------- frame finder (runs on the device) ---------- */
-const anCv = document.createElement('canvas');
-const anCx = anCv.getContext('2d', { willReadFrequently: true });
-
-function blur(src, w, h, r) {
-  const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
-  for (let y = 0; y < h; y++) {
-    let acc = 0, row = y * w;
-    for (let x = -r; x <= r; x++) acc += src[row + clamp(x, 0, w - 1)];
-    for (let x = 0; x < w; x++) {
-      tmp[row + x] = acc / (2 * r + 1);
-      acc += src[row + clamp(x + r + 1, 0, w - 1)] - src[row + clamp(x - r, 0, w - 1)];
-    }
-  }
-  for (let x = 0; x < w; x++) {
-    let acc = 0;
-    for (let y = -r; y <= r; y++) acc += tmp[clamp(y, 0, h - 1) * w + x];
-    for (let y = 0; y < h; y++) {
-      out[y * w + x] = acc / (2 * r + 1);
-      acc += tmp[clamp(y + r + 1, 0, h - 1) * w + x] - tmp[clamp(y - r, 0, h - 1) * w + x];
-    }
-  }
-  return out;
-}
-
-// returns up to `k` boxes in 0..1 coordinates, best first
-function findFrames(source, sw, sh, M, k) {
-  const sc = M / Math.max(sw, sh);
-  const w = Math.max(16, Math.round(sw * sc)), h = Math.max(16, Math.round(sh * sc)), n = w * h;
-  anCv.width = w; anCv.height = h;
-  anCx.drawImage(source, 0, 0, w, h);
-  const d = anCx.getImageData(0, 0, w, h).data;
-  let L = new Float32Array(n), A = new Float32Array(n), B = new Float32Array(n);
-  for (let i = 0, j = 0; i < n; i++, j += 4) {
-    const r = d[j], g = d[j + 1], b = d[j + 2];
-    L[i] = 0.299 * r + 0.587 * g + 0.114 * b; A[i] = r - g; B[i] = (r + g) / 2 - b;
-  }
-  L = blur(L, w, h, 1); A = blur(A, w, h, 1); B = blur(B, w, h, 1);
-  let mL = 0, mA = 0, mB = 0;
-  for (let i = 0; i < n; i++) { mL += L[i]; mA += A[i]; mB += B[i]; }
-  mL /= n; mA /= n; mB /= n;
-  const col = new Float32Array(n);
-  let edge = new Float32Array(n);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = y * w + x;
-    const dl = L[i] - mL, da = A[i] - mA, db = B[i] - mB;
-    col[i] = Math.sqrt(dl * dl + 0.7 * da * da + 0.7 * db * db);
-    const gx = L[y * w + Math.min(w - 1, x + 1)] - L[y * w + Math.max(0, x - 1)];
-    const gy = L[Math.min(h - 1, y + 1) * w + x] - L[Math.max(0, y - 1) * w + x];
-    edge[i] = Math.sqrt(gx * gx + gy * gy);
-  }
-  edge = blur(edge, w, h, Math.max(2, Math.round(M / 40)));
-  const colB = blur(col, w, h, 1);
-  let mc = 1e-6, me = 1e-6;
-  for (let i = 0; i < n; i++) { if (colB[i] > mc) mc = colB[i]; if (edge[i] > me) me = edge[i]; }
-  const S = new Float32Array(n);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = y * w + x, dx = x / w - 0.5, dy = y / h - 0.5;
-    const v = 0.55 * colB[i] / mc + 0.45 * edge[i] / me;
-    S[i] = Math.pow(v, 1.7) * (1 - 0.4 * (dx * dx + dy * dy) / 0.5);
-  }
-  // summed-area tables for saliency and its first moments
-  const W1 = w + 1, I = new Float64Array(W1 * (h + 1)), IX = new Float64Array(W1 * (h + 1)), IY = new Float64Array(W1 * (h + 1));
-  for (let y = 0; y < h; y++) {
-    let a = 0, ax = 0, ay = 0;
-    for (let x = 0; x < w; x++) {
-      const v = S[y * w + x]; a += v; ax += v * x; ay += v * y;
-      const p = (y + 1) * W1 + x + 1;
-      I[p] = I[p - W1] + a; IX[p] = IX[p - W1] + ax; IY[p] = IY[p - W1] + ay;
-    }
-  }
-  const sum = (T, x0, y0, x1, y1) => T[y1 * W1 + x1] - T[y0 * W1 + x1] - T[y1 * W1 + x0] + T[y0 * W1 + x0];
-  const total = sum(I, 0, 0, w, h);
-  if (!(total > 0)) return [{ x: 0.1, y: 0.1, w: 0.8, h: 0.8, a: 'Center' }];
-  const gDen = total / n;
-  const aspects = [[w / h, 'Original'], [1, '1:1'], [4 / 5, '4:5'], [3 / 4, '3:4'], [2 / 3, '2:3'], [9 / 16, '9:16'], [3 / 2, '3:2'], [16 / 9, '16:9']];
-  const pts = [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [1 / 3, 2 / 3, 1], [2 / 3, 2 / 3, 1], [0.5, 0.5, 0.75]];
-  const step = Math.max(1, Math.round(Math.min(w, h) / 44));
-  let top = [];
-  for (const [ar, label] of aspects) {
-    const maxW = Math.min(w, h * ar);
-    for (let s = 0.38; s <= 0.96; s += 0.05) {
-      const cw = Math.round(maxW * s), ch = Math.round(cw / ar);
-      if (cw < 8 || ch < 8 || ch > h || cw > w) continue;
-      const area = cw * ch;
-      const band = Math.max(1, Math.round(Math.min(cw, ch) * 0.08));
-      for (let y = 0; y + ch <= h; y += step) for (let x = 0; x + cw <= w; x += step) {
-        const inside = sum(I, x, y, x + cw, y + ch);
-        if (inside <= 0) continue;
-        const dens = inside / area;
-        let score = Math.pow(inside / total, 0.6) * Math.pow(dens / gDen, 0.8);
-        const mx = (sum(IX, x, y, x + cw, y + ch) / inside - x) / cw;
-        const my = (sum(IY, x, y, x + cw, y + ch) / inside - y) / ch;
-        let best = 0;
-        for (const [px, py, wt] of pts) { const q = wt * Math.exp(-((mx - px) ** 2 + (my - py) ** 2) / 0.015); if (q > best) best = q; }
-        score *= 1 + 0.18 * best;
-        let pen = 0;
-        const edgeCut = bd => { const r = bd / dens; if (r > 0.9) pen += (r - 0.9) * 0.15; };
-        if (x > 0) edgeCut(sum(I, x, y, x + band, y + ch) / (band * ch));
-        if (x + cw < w) edgeCut(sum(I, x + cw - band, y, x + cw, y + ch) / (band * ch));
-        if (y > 0) edgeCut(sum(I, x, y, x + cw, y + band) / (band * cw));
-        if (y + ch < h) edgeCut(sum(I, x, y + ch - band, x + cw, y + ch) / (band * cw));
-        score *= Math.max(0.6, 1 - pen);
-        if (top.length < 300 || score > top[top.length - 1].s) {
-          let i = top.length;
-          while (i > 0 && top[i - 1].s < score) i--;
-          top.splice(i, 0, { x, y, w: cw, h: ch, s: score, a: label });
-          if (top.length > 300) top.pop();
-        }
-      }
-    }
-  }
-  const iou = (p, q) => {
-    const ix = Math.max(0, Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x));
-    const iy = Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y));
-    const inter = ix * iy; return inter / (p.w * p.h + q.w * q.h - inter);
-  };
-  const keep = [];
-  for (const c of top) { if (keep.every(q => iou(c, q) < 0.5)) keep.push(c); if (keep.length >= k) break; }
-  return keep.map(c => ({ x: c.x / w, y: c.y / h, w: c.w / w, h: c.h / h, a: c.a }));
-}
 
 /* ---------- image state ---------- */
 const src = document.createElement('canvas');
@@ -385,16 +273,44 @@ async function startLive() {
     $('emptyP').textContent = 'Tap Start camera and choose Allow. If you opened this inside another app, open it in Safari instead. You can still snap a photo with the shutter.';
   }
 }
+let target = null, liveRes = null, busy = false, lastT = 0;
+const sp = { x: 0, y: 0, w: 0, h: 0, vx: 0, vy: 0, vw: 0, vh: 0, on: false };
+const iouN = (p, q) => { const ix = Math.max(0, Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x)), iy = Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y)); const a = ix * iy; return a / (p.w * p.h + q.w * q.h - a); };
+function liveAnalyze() {
+  const VW = vid.videoWidth, VH = vid.videoHeight;
+  if (!VW || busy) return;
+  busy = true;
+  try {
+    const det = Framer.detect(vid, VW, VH);
+    const res = Framer.analyze(vid, VW, VH, det, { M: 112, k: 1, live: true });
+    liveRes = res;
+    const best = res.list[0];
+    if (best) {
+      if (!target) target = best;
+      else {
+        const cur = res.scoreOf(target);
+        if (best.raw > cur.raw * 1.12 || iouN(best, target) > 0.6) target = best;
+        else target = { ...target, score: cur.score, reasons: cur.reasons };
+      }
+      target.label = res.label;
+    }
+    const th = $('tiltHint');
+    if (res.tilt !== null && Math.abs(res.tilt) > 1.5) { th.hidden = false; th.textContent = `Tilted ${Math.abs(res.tilt).toFixed(1)}°. Level the phone`; }
+    else th.hidden = true;
+  } catch (e) { console.warn(e); }
+  busy = false;
+}
 function liveLoop(t) {
   if (!live) return;
   if ($('cam').hidden) { requestAnimationFrame(liveLoop); return; }
   const VW = vid.videoWidth, VH = vid.videoHeight, fw = vf.clientWidth, fh = vf.clientHeight;
-  if (VW && aiOn && t - lastAn > 350) {
-    lastAn = t;
-    const b = findFrames(vid, VW, VH, 72, 1)[0];
-    lb = lb ? { x: lb.x + (b.x - lb.x) * 0.45, y: lb.y + (b.y - lb.y) * 0.45, w: lb.w + (b.w - lb.w) * 0.45, h: lb.h + (b.h - lb.h) * 0.45 } : b;
-  }
-  if (VW && lb) {
+  const dt = Math.min(0.05, (t - (lastT || t)) / 1000); lastT = t;
+  if (VW && aiOn && t - lastAn > 280) { lastAn = t; liveAnalyze(); }
+  if (VW && target) {
+    if (!sp.on) { Object.assign(sp, { x: target.x, y: target.y, w: target.w, h: target.h, on: true }); }
+    const K = 38, D = 2 * Math.sqrt(K);
+    for (const k of ['x', 'y', 'w', 'h']) { const vk = 'v' + k; sp[vk] += (K * (target[k] - sp[k]) - D * sp[vk]) * dt; sp[k] += sp[vk] * dt; }
+    lb = { x: sp.x, y: sp.y, w: sp.w, h: sp.h };
     const c = Math.max(fw / VW, fh / VH), ox = (fw - VW * c) / 2, oy = (fh - VH * c) / 2;
     const bx = ox + lb.x * VW * c, by = oy + lb.y * VH * c, bw = lb.w * VW * c, bh = lb.h * VH * c;
     Object.assign(liveBox.style, { left: bx + 'px', top: by + 'px', width: bw + 'px', height: bh + 'px', opacity: aiOn ? 1 : 0 });
@@ -404,6 +320,11 @@ function liveLoop(t) {
     lz = { k: lz.k + (k - lz.k) * 0.08, tx: lz.tx + (tx - lz.tx) * 0.08, ty: lz.ty + (ty - lz.ty) * 0.08 };
     liveWrap.style.transform = `translate(${lz.tx}px,${lz.ty}px) scale(${lz.k})`;
     $('zoomBadge').textContent = lz.k.toFixed(1) + '×';
+    const tag = $('liveTag');
+    tag.textContent = `${target.label || 'Subject'} · ${target.score}`;
+    const sx = lz.tx + lz.k * bx, sy = lz.ty + lz.k * by;
+    tag.style.transform = `translate(${clamp(sx, 6, fw - 140)}px,${clamp(sy - 30, 6, fh - 30)}px)`;
+    tag.style.opacity = aiOn ? 1 : 0;
   }
   requestAnimationFrame(liveLoop);
 }
@@ -469,27 +390,35 @@ function applyZoom() {
   wrap.style.transform = `translate(${tx}px,${ty}px) scale(${z})`;
   $('zoomBtn').textContent = 'Whole photo';
 }
+const detCv = document.createElement('canvas');
+let revLabel = '';
 function review(seed) {
   show('rev');
   zoomed = false; crop = null; sugs = []; sugIdx = 0;
   wrap.style.transition = 'none'; wrap.style.transform = 'none'; revBox.style.opacity = 0;
   $('revTitle').textContent = 'Finding the shot…';
-  $('sugChips').innerHTML = ''; $('revBadge').hidden = true;
+  $('sugChips').innerHTML = ''; $('revBadge').hidden = true; $('why').textContent = '';
   layoutRev();
   stage.classList.add('scanning');
   setTimeout(() => {
     const t0 = performance.now();
-    let found = findFrames(src, W, H, 128, 3);
+    const ds = Math.min(1, 1024 / Math.max(W, H));
+    detCv.width = Math.round(W * ds); detCv.height = Math.round(H * ds);
+    detCv.getContext('2d').drawImage(src, 0, 0, detCv.width, detCv.height);
+    const det = Framer.detect(detCv, detCv.width, detCv.height);
+    const res = Framer.analyze(src, W, H, det, { M: 176, k: 3 });
+    revLabel = res.label;
+    let found = res.list;
     if (seed) {
-      const ov = (p, q) => { const ix = Math.max(0, Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x)), iy = Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y)); return ix * iy / (p.w * p.h + q.w * q.h - ix * iy); };
-      found = [{ ...seed, a: 'Live pick' }, ...found.filter(f => ov(f, seed) < 0.5)].slice(0, 3);
+      const sv = res.scoreOf(seed);
+      if (!found.length || sv.raw >= found[0].raw * 0.95) found = [{ ...seed, a: 'Live pick', score: sv.score, reasons: sv.reasons }, ...found.filter(f => iouN(f, seed) < 0.5)].slice(0, 3);
     }
     const wait = Math.max(0, 700 - (performance.now() - t0));
     setTimeout(() => {
       stage.classList.remove('scanning');
       wrap.style.transition = '';
-      sugs = found.map(b => ({ x: Math.round(b.x * W), y: Math.round(b.y * H), w: Math.round(b.w * W), h: Math.round(b.h * H), a: b.a }));
-      $('sugChips').innerHTML = sugs.map((s, i) => `<button class="chip${i ? '' : ' on'}" data-i="${i}">${i ? 'Option ' + (i + 1) : 'Best shot'}<small>${s.a}</small></button>`).join('');
+      sugs = found.map(b => ({ x: Math.round(b.x * W), y: Math.round(b.y * H), w: Math.round(b.w * W), h: Math.round(b.h * H), a: b.a, score: b.score, reasons: b.reasons || [] }));
+      $('sugChips').innerHTML = sugs.map((s, i) => `<button class="chip${i ? '' : ' on'}" data-i="${i}">${i ? 'Option ' + (i + 1) : 'Best shot'} · ${s.score}<small>${s.a}</small></button>`).join('');
       pickSug(0);
       $('revTitle').textContent = 'Found it';
       setTimeout(() => { zoomed = true; applyZoom(); }, 550);
@@ -499,7 +428,9 @@ function review(seed) {
 function pickSug(i) {
   sugIdx = i; crop = { ...sugs[i] }; aiCrop = { ...sugs[i] };
   for (const c of $('sugChips').children) c.classList.toggle('on', +c.dataset.i === i);
-  const b = $('revBadge'); b.hidden = false; b.textContent = `${sugs[i].a} · ${Math.round(sugs[i].w * sugs[i].h / (W * H) * 100)}% of the photo`;
+  const b = $('revBadge'); b.hidden = false; b.textContent = `${revLabel} · ${sugs[i].a} · shot score ${sugs[i].score}`;
+  const why = $('why'); why.textContent = '';
+  for (const r of sugs[i].reasons) { const sp2 = document.createElement('span'); sp2.textContent = r; why.appendChild(sp2); }
   placeRevBox();
 }
 $('sugChips').onclick = e => { const c = e.target.closest('.chip'); if (c) pickSug(+c.dataset.i); };
@@ -717,6 +648,12 @@ addEventListener('resize', () => {
   if (!$('ed').hidden && crop) { if (tab === 'crop') layoutCrop(); else buildPreview(); }
 });
 
+const aiState = $('aiState');
+aiState.hidden = false; aiState.textContent = 'Loading AI…';
+Framer.init().then(st => {
+  aiState.textContent = st === 'ready' ? 'AI ready' : 'Basic mode';
+  setTimeout(() => { aiState.hidden = true; }, st === 'ready' ? 2500 : 6000);
+});
 startLive();
 }
 </script>
