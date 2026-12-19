@@ -111,7 +111,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 .guide line{stroke:var(--acc);stroke-width:2.5;stroke-dasharray:6 6;stroke-linecap:round}
 @media(max-width:440px){.top h1{display:none}.top .pill{padding:8px 10px;font-size:13px}}
 .shutter.ready{border-color:var(--acc)}
-.shutter.ready span{animation:arm 1s linear forwards}
+.shutter.ready span{animation:arm .9s linear forwards}
 @keyframes arm{from{transform:scale(1);background:var(--ink)}to{transform:scale(.82);background:var(--acc)}}
 .flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;z-index:20;transition:opacity .35s}
 .flash.on{opacity:.85;transition:none}
@@ -289,7 +289,7 @@ async function startLive() {
     vid.setAttribute('playsinline', ''); vid.setAttribute('webkit-playsinline', ''); vid.muted = true;
     vid.srcObject = stream;
     try { await vid.play(); } catch (err) { /* iOS may need a tap; the Start camera button retries */ }
-    live = true;
+    live = true; huntStart = performance.now();
     $('camHint').textContent = 'Hold steady. Tap the shutter when the box locks on.';
     $('zoomBadge').hidden = false;
     requestAnimationFrame(liveLoop);
@@ -302,10 +302,10 @@ async function startLive() {
 let target = null, liveRes = null, busy = false, lastT = 0;
 const sp = { x: 0, y: 0, w: 0, h: 0, vx: 0, vy: 0, vw: 0, vh: 0, on: false };
 const iouN = (p, q) => { const ix = Math.max(0, Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x)), iy = Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y)); const a = ix * iy; return a / (p.w * p.h + q.w * q.h - a); };
-let autoShot = true, readyAt = 0, shotFired = false;
+let autoShot = true, readyAt = 0, shotFired = false, readyAcc = 0, huntStart = performance.now();
 let liveTilt = null, alignedAt = 0, lockedAt = 0, lockStart = 0;
 let prevDet = { objects: [], faces: [] }, lastLook = 0, lock = 'search', searchStart = 0, bestSoFar = null, stable = 0, challenge = 0, lastDet = 0, detRes = { objects: [], faces: [] };
-function resetLock() { readyAt = 0; shotFired = false; $('shutter').classList.remove('ready'); alignedAt = 0; lockedAt = 0; lockStart = performance.now(); lock = 'search'; searchStart = 0; bestSoFar = null; stable = 0; challenge = 0; }
+function resetLock(keepHunt) { readyAt = 0; readyAcc = 0; if (!keepHunt) huntStart = performance.now(); shotFired = false; $('shutter').classList.remove('ready'); alignedAt = 0; lockedAt = 0; lockStart = performance.now(); lock = 'search'; searchStart = 0; bestSoFar = null; stable = 0; challenge = 0; }
 function liveAnalyze() {
   const VW = vid.videoWidth, VH = vid.videoHeight;
   if (!VW || busy) return;
@@ -335,10 +335,15 @@ function liveAnalyze() {
       } else {
         // locked: follow the subject, switch only for a clearly better frame that keeps winning
         const cur = res.scoreOf(target);
-        if (iouN(best, target) > 0.5 && best.raw >= cur.raw * 0.97) { target = best; challenge = 0; }
+        if (iouN(best, target) > 0.45) {
+          // follow the subject smoothly instead of jumping to every new estimate
+          const t0 = target, f = 0.3;
+          target = { ...best, x: t0.x + (best.x - t0.x) * f, y: t0.y + (best.y - t0.y) * f, w: t0.w + (best.w - t0.w) * f, h: t0.h + (best.h - t0.h) * f };
+          challenge = 0;
+        }
         else if (best.raw > cur.raw * 1.3) { if (++challenge >= 3) { target = best; challenge = 0; } }
         else { challenge = 0; target = { ...target, score: cur.score, reasons: cur.reasons, label: res.label, name: res.name, hint: res.hint }; }
-        if (cur.raw < best.raw * 0.35) resetLock();
+        if (cur.raw < best.raw * 0.35 && now - lockedAt > 3000) resetLock(true);
       }
     }
     if (autoMode && now - lastLook > 1500) {
@@ -371,7 +376,7 @@ function liveLoop(t) {
     const dxn = (bx + bw / 2 - fw / 2) / fw, dyn = (by + bh / 2 - fh / 2) / fh, off = Math.hypot(dxn, dyn);
     const nowT = performance.now();
     if (locked && off < 0.13) { if (!alignedAt) alignedAt = nowT; } else if (off > 0.2) alignedAt = 0;
-    const zoomIn = aiOn && locked && ((alignedAt && nowT - alignedAt > 350) || nowT - lockedAt > 4000);
+    const zoomIn = aiOn && locked && ((alignedAt && nowT - alignedAt > 300) || nowT - lockedAt > 2500);
     const k = zoomIn ? clamp(Math.min(fw / bw, fh / bh) * 0.92, 1, 4) : 1;
     let tx = fw / 2 - k * (bx + bw / 2), ty = fh / 2 - k * (by + bh / 2);
     tx = clamp(tx, fw - k * fw, 0); ty = clamp(ty, fh - k * fh, 0);
@@ -402,13 +407,17 @@ function liveLoop(t) {
     else if (!zoomIn && dirs.length) coach = `Move ${dirs.join(' and ')} toward the ${target.name || 'subject'}`;
     else coach = target.hint || 'Hold steady';
     // ready: zoomed in on the frame, the zoom has settled and the frame is steady
-    const steady = Math.abs(sp.vx) + Math.abs(sp.vy) < 0.05 && Math.abs(lz.k - k) < 0.06 * k;
-    const placed = alignedAt || nowT - lockedAt > 4000;
-    if (zoomIn && steady && placed) { if (!readyAt) readyAt = nowT; } else readyAt = 0;
-    const ready = readyAt && nowT - readyAt > 600;
+    // ready: zoomed in on the frame and roughly steady. A brief wobble doesn't start the count over,
+    // and five seconds after locking on it is ready regardless
+    const steady = Math.abs(sp.vx) + Math.abs(sp.vy) < 0.15 && Math.abs(lz.k - k) < 0.15 * k;
+    const placed = alignedAt || nowT - lockedAt > 2500;
+    if (zoomIn && placed) readyAcc = steady ? readyAcc + dt : Math.max(0, readyAcc - dt * 0.5); else readyAcc = 0;
+    const isReady = zoomIn && placed && (readyAcc > 0.5 || nowT - lockedAt > 5000);
+    if (isReady) { if (!readyAt) readyAt = nowT; } else readyAt = 0;
+    const ready = !!readyAt;
     if (ready) { tag.textContent = `${target.name || target.label || 'Subject'}  ·  Ready`; if (autoShot) coach = target.hint || 'Stay there'; }
     $('shutter').classList.toggle('ready', !!(ready && autoShot && !shotFired));
-    if (ready && autoShot && !shotFired && nowT - readyAt > 1600) { shotFired = true; $('shutter').classList.remove('ready'); takeShot(); }
+    if (autoShot && !shotFired && ((ready && nowT - readyAt > 900) || nowT - huntStart > 9000)) { shotFired = true; $('shutter').classList.remove('ready'); takeShot(); }
     $('camHint').textContent = coach;
   }
   // level line follows the horizon
@@ -443,7 +452,7 @@ function takeShot() {
 }
 $('shutter').onclick = () => takeShot();
 $('shootBtn').onclick = () => {
-  autoShot = !autoShot; readyAt = 0; $('shutter').classList.remove('ready');
+  autoShot = !autoShot; readyAt = 0; huntStart = performance.now(); $('shutter').classList.remove('ready');
   $('shootBtn').classList.toggle('on', autoShot); $('shootBtn').setAttribute('aria-pressed', autoShot);
   toast(autoShot ? 'Auto shot on: it takes the picture when the frame is ready' : 'Auto shot off: you tap the shutter');
 };
