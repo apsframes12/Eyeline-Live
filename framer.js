@@ -11,7 +11,8 @@
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const ANIMALS = new Set(['bird', 'cat', 'dog', 'horse', 'sheep', 'cow', 'elephant', 'bear', 'zebra', 'giraffe']);
   const VEHICLES = new Set(['bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train', 'truck', 'boat']);
-  const WEAK = new Set(['dining table', 'bed', 'couch', 'chair', 'bench', 'toilet', 'tv', 'refrigerator', 'oven', 'sink', 'potted plant']);
+  const WEAK = new Set(['dining table', 'bed', 'couch', 'chair', 'bench', 'toilet', 'tv', 'refrigerator', 'oven', 'sink']);
+  const LIVELY = new Set(['potted plant', 'vase', 'teddy bear', 'cake', 'kite', 'umbrella']); // detailed by nature, not messy
   const NICE = { person: 'Person', 'cell phone': 'Phone', 'sports ball': 'Ball', 'wine glass': 'Glass', 'hot dog': 'Hot dog', 'teddy bear': 'Teddy bear' };
   const nice = l => NICE[l] || (l ? l[0].toUpperCase() + l.slice(1) : 'Subject');
 
@@ -30,7 +31,7 @@
           catch (e) { if (delegate === 'CPU') throw e; }
         }
       };
-      od = await make(mp.ObjectDetector, { baseOptions: { modelAssetPath: base + 'models/efficientdet_lite0.tflite' }, runningMode: 'VIDEO', scoreThreshold: 0.3, maxResults: 12 });
+      od = await make(mp.ObjectDetector, { baseOptions: { modelAssetPath: base + 'models/efficientdet_lite0.tflite' }, runningMode: 'VIDEO', scoreThreshold: 0.25, maxResults: 15 });
       try { fd = await make(mp.FaceDetector, { baseOptions: { modelAssetPath: base + 'models/blaze_face_short_range.tflite' }, runningMode: 'VIDEO', minDetectionConfidence: 0.5 }); } catch (e) { fd = null; }
       status = 'ready';
     } catch (e) { console.warn('Eyeline AI models failed to load', e); status = 'failed'; }
@@ -128,13 +129,20 @@
       HI[i] = L0[i] > 245 ? 1 : 0; LO[i] = L0[i] < 14 ? 1 : 0; LUM2[i] = L0[i] * L0[i];
     }
     const csN = norm(blur(cs, w, h, r1)), colN = norm(blur(col, w, h, r1)), eN = norm(blur(E, w, h, r1));
+    // sparkle: small points of light (fairy lights, city lights, reflections) draw the eye
+    const spk = new Float32Array(n);
+    // isolated points only: brighter than their close neighbours and than the wider area, inside a darker surround
+    for (let i = 0; i < n; i++) if (L0[i] > 135 && L0[i] - Lb1[i] > 10 && L0[i] - Lb2[i] > 20 && Lb2[i] < 150 && A0[i] * 0.5 + B0[i] > 10) spk[i] = Math.min(1, (L0[i] - Lb2[i] - 20) / 30 + 0.4);
+    const SP = norm(blur(spk, w, h, Math.max(2, r2)));
+    for (let i = 0; i < n; i++) SP[i] = Math.min(1, SP[i]);
     const SH = blur(lap, w, h, r1);
     const S = new Float32Array(n);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const i = y * w + x, dx = x / w - 0.5, dy = y / h - 0.5;
-      // photographers chase light: warm, lit surfaces pull the eye
-      const warmLit = clamp((A[i] * 0.6 + B[i] * 0.8 - 18) / 70, 0, 1) * clamp((L[i] - 80) / 110, 0, 1);
-      const v = 0.42 * csN[i] + 0.3 * colN[i] + 0.16 * eN[i] + 0.35 * warmLit;
+      // photographers chase light, but only on things with detail: a plain lit wall is not a subject
+      const detail = clamp(eN[i] * 2.2 - 0.15, 0, 1);
+      const warmLit = clamp((A[i] * 0.6 + B[i] * 0.8 - 18) / 70, 0, 1) * clamp((L[i] - 80) / 110, 0, 1) * detail;
+      const v = (0.42 * csN[i] + 0.3 * colN[i] + 0.16 * eN[i] + 0.2 * warmLit + 0.5 * SP[i]) * (0.35 + 0.65 * detail);
       S[i] = Math.pow(v, 1.5) * (0.82 + 0.18 * (1 - (dx * dx + dy * dy) * 2));
     }
     // chaotic texture: lots of edges pointing every which way. It is clutter, not a subject.
@@ -142,9 +150,11 @@
     for (let i = 0; i < n; i++) { GXX[i] = GX[i] * GX[i]; GYY[i] = GY[i] * GY[i]; GXY[i] = GX[i] * GY[i]; }
     const Jxx = blur(GXX, w, h, r2), Jyy = blur(GYY, w, h, r2), Jxy = blur(GXY, w, h, r2);
     const CHr = new Float32Array(n);
-    for (let i = 0; i < n; i++) { const tr = Jxx[i] + Jyy[i] + 1e-6, coh = Math.sqrt((Jxx[i] - Jyy[i]) ** 2 + 4 * Jxy[i] * Jxy[i]) / tr; CHr[i] = Math.sqrt(tr) * (1 - coh); }
+    const COH = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const tr = Jxx[i] + Jyy[i] + 1e-6, coh = Math.sqrt((Jxx[i] - Jyy[i]) ** 2 + 4 * Jxy[i] * Jxy[i]) / tr; COH[i] = coh; CHr[i] = Math.sqrt(tr) * (1 - coh); }
     const CH = norm(CHr);
-    for (let i = 0; i < n; i++) { CH[i] = Math.min(1, CH[i]); S[i] *= 1 - 0.55 * CH[i]; }
+    // long straight edges (door and window frames, wall corners) are structure, not subjects
+    for (let i = 0; i < n; i++) { CH[i] = Math.min(1, CH[i]); S[i] *= (1 - 0.25 * CH[i] * (1 - SP[i])) * (1 - 0.55 * Math.max(0, COH[i] - 0.6) / 0.4); }
     let meanS = 0, meanE = 0, meanSH = 0;
     for (let i = 0; i < n; i++) { meanS += S[i]; meanE += E[i]; meanSH += SH[i]; }
     meanS /= n; meanE /= n; meanSH /= n;
@@ -179,14 +189,14 @@
       if (a < 0.0015 || a > 0.97) continue;
       let kind = o.label === 'person' ? 'person' : ANIMALS.has(o.label) ? 'animal' : VEHICLES.has(o.label) ? 'vehicle' : WEAK.has(o.label) ? 'weak' : 'object';
       // the small detector mistakes big structures (decks, walls, buildings) for trains, cars and boats
-      const minScore = { person: 0.4, animal: 0.5, vehicle: 0.62, object: 0.5, weak: 0.55 }[kind];
+      const minScore = LIVELY.has(o.label) ? 0.27 : { person: 0.4, animal: 0.5, vehicle: 0.62, object: 0.5, weak: 0.55 }[kind];
       if (o.score < minScore) continue;
       if (kind !== 'person' && kind !== 'animal' && a > (kind === 'vehicle' ? 0.3 : 0.4) && o.score < 0.8) continue;
       if (kind !== 'person') {
         const sal = boxStat(T0, b, meanS);
         let ch = 0; for (let y = Math.floor(b.y); y < Math.min(h, b.y + b.h); y++) for (let x = Math.floor(b.x); x < Math.min(w, b.x + b.w); x++) ch += CH[y * w + x];
         ch /= Math.max(1, Math.round(b.w) * Math.round(b.h));
-        if (sal < 0.85 || (ch > 0.42 && kind !== 'animal')) continue; // doesn't stand out, or is a messy jumble
+        if (sal < 0.85 || (ch > 0.42 && kind !== 'animal' && !LIVELY.has(o.label))) continue; // doesn't stand out, or is a messy jumble
       }
       const s = { ...b, kind, label: o.label, score: o.score, face: null, head: null, gaze: 0, anchor: null };
       if (kind === 'person') {
@@ -216,11 +226,15 @@
         s.anchor = m > 0 ? [mx / m, s.kind === 'animal' ? Math.min(my / m, s.y + s.h * 0.4) : my / m] : [s.x + s.w / 2, s.y + s.h / 2];
       }
     }
+    // a tapped point picks the subject: the detected thing under the finger wins outright
+    const focus = opt.focus ? [opt.focus.x * w, opt.focus.y * h] : null;
+    let focusHit = false;
+    if (focus) for (const s of subs) if (focus[0] >= s.x && focus[0] <= s.x + s.w && focus[1] >= s.y && focus[1] <= s.y + s.h) { s.imp *= 8; focusHit = true; }
     subs.sort((p, q) => q.imp - p.imp);
 
     // main group: the strongest subject plus anything nearly as important close to it
     let G = null, group = [], gKind = 'blob', anchor = null, gaze = 0;
-    if (subs.length && subs[0].imp > 0.05) {
+    if (subs.length && subs[0].imp > 0.05 && (!focus || focusHit)) {
       const p = subs[0]; group = [p]; G = { x: p.x, y: p.y, w: p.w, h: p.h };
       for (const s of subs.slice(1)) {
         if (s.imp < 0.45 * p.imp) continue;
@@ -240,22 +254,38 @@
         anchor = [ax / tw, ay / tw];
       }
     } else {
-      // no detected subject: use the strongest saliency blob
+      // no detected subject: find the window that holds the most interest compared with the ring around it,
+      // so a thing with an outline (a tree, a lamp, a sculpture) wins over long lines that run off the frame
       let best = null;
-      for (const f of [0.05, 0.09, 0.15]) {
-        const bw = Math.round(w * Math.sqrt(f)), bh = Math.round(h * Math.sqrt(f)), st = Math.max(1, Math.round(Math.min(w, h) / 20));
+      const Sb = blur(S, w, h, Math.max(1, r2 >> 1)), TB = sat(Sb, w, h);
+      const box = (x0, y0, x1, y1) => sumR(TB, x0, y0, x1, y1);
+      for (const f of [0.05, 0.09, 0.15, 0.24, 0.34]) for (const ar of [0.7, 1, 1.4]) {
+        const bw = Math.round(Math.sqrt(f * n * ar)), bh = Math.round(Math.sqrt(f * n / ar)), st = Math.max(1, Math.round(Math.min(w, h) / 30));
+        if (bw >= w || bh >= h) continue;
+        const rw = Math.max(2, Math.round(bw * 0.25)), rh = Math.max(2, Math.round(bh * 0.25));
         for (let y = 0; y + bh <= h; y += st) for (let x = 0; x + bw <= w; x += st) {
-          const m = sumR(T0, x, y, x + bw, y + bh), sc2 = m / Math.pow(bw * bh, 0.75);
+          const inM = box(x, y, x + bw, y + bh), aIn = bw * bh;
+          const ox0 = Math.max(0, x - rw), oy0 = Math.max(0, y - rh), ox1 = Math.min(w, x + bw + rw), oy1 = Math.min(h, y + bh + rh);
+          const ringM = box(ox0, oy0, ox1, oy1) - inM, ringA = (ox1 - ox0) * (oy1 - oy0) - aIn;
+          const dIn = inM / aIn, dRing = ringA > 0 ? ringM / ringA : 0;
+          const cxn = (x + bw / 2) / w - 0.5, cyn = (y + bh / 2) / h - 0.5;
+          let sc2 = (dIn - 0.85 * dRing) * Math.pow(aIn, 0.4) * (1 - 0.35 * (cxn * cxn + cyn * cyn));
+          if (focus) { if (focus[0] < x || focus[0] > x + bw || focus[1] < y || focus[1] > y + bh) continue; sc2 = Math.max(sc2, 1e-6) * (1.2 - Math.hypot((x + bw / 2 - focus[0]) / bw, (y + bh / 2 - focus[1]) / bh)); }
           if (!best || sc2 > best.s) best = { x, y, w: bw, h: bh, s: sc2 };
         }
       }
-      G = best;
-      let m = 0, mx = 0, my = 0;
-      for (let y = G.y; y < G.y + G.h; y++) for (let x = G.x; x < G.x + G.w; x++) { const v = S[y * w + x]; m += v; mx += v * x; my += v * y; }
-      anchor = [mx / (m || 1), my / (m || 1)];
-      // shrink the blob to where the saliency really is
-      const sd = Math.sqrt(m) > 0 ? 1 : 1;
-      G = clipBox({ x: anchor[0] - G.w * 0.38 * sd, y: anchor[1] - G.h * 0.38 * sd, w: G.w * 0.76, h: G.h * 0.76 });
+      G = best || (focus ? { x: Math.round(clamp(focus[0] - w * 0.15, 0, w * 0.7)), y: Math.round(clamp(focus[1] - h * 0.15, 0, h * 0.7)), w: Math.round(w * 0.3), h: Math.round(h * 0.3) } : { x: Math.round(w * 0.25), y: Math.round(h * 0.25), w: Math.round(w * 0.5), h: Math.round(h * 0.5) });
+      // tighten to where the interest inside the window really is
+      let m = 0;
+      const colM = new Float64Array(G.w), rowM = new Float64Array(G.h);
+      for (let y = 0; y < G.h; y++) for (let x = 0; x < G.w; x++) { const v = Sb[(G.y + y) * w + G.x + x]; colM[x] += v; rowM[y] += v; m += v; }
+      const span = arr => { let c = 0, a0 = 0, a1 = arr.length - 1; for (let i = 0; i < arr.length; i++) { c += arr[i]; if (c < m * 0.06) a0 = i + 1; } c = 0; for (let i = arr.length - 1; i >= 0; i--) { c += arr[i]; if (c < m * 0.06) a1 = i - 1; } return [a0, Math.max(a0, a1)]; };
+      const [cx0, cx1] = span(colM), [cy0, cy1] = span(rowM);
+      G = clipBox({ x: G.x + cx0, y: G.y + cy0, w: cx1 - cx0 + 1, h: cy1 - cy0 + 1 });
+      let m2 = 0, mx2 = 0, my2 = 0;
+      for (let y = Math.floor(G.y); y < Math.min(h, G.y + G.h); y++) for (let x = Math.floor(G.x); x < Math.min(w, G.x + G.w); x++) { const v = S[y * w + x]; m2 += v; mx2 += v * x; my2 += v * y; }
+      anchor = m2 > 0 ? [mx2 / m2, my2 / m2] : [G.x + G.w / 2, G.y + G.h / 2];
+      if (focus) { anchor = [(anchor[0] + focus[0]) / 2, (anchor[1] + focus[1]) / 2]; if (focus[0] < G.x || focus[0] > G.x + G.w || focus[1] < G.y || focus[1] > G.y + G.h) G = clipBox({ x: Math.min(G.x, focus[0] - 2), y: Math.min(G.y, focus[1] - 2), w: Math.max(G.x + G.w, focus[0] + 2) - Math.min(G.x, focus[0] - 2), h: Math.max(G.y + G.h, focus[1] + 2) - Math.min(G.y, focus[1] - 2) }); }
     }
     // boost saliency where the detectors found things, so balance and clutter see them
     const maxImp = subs.length ? subs[0].imp : 1;
@@ -546,11 +576,13 @@
     /* describe the subject in plain words, from what it is and how the light falls on it */
     function describe() {
       const x0 = clamp(Math.floor(G.x), 0, w - 1), y0 = clamp(Math.floor(G.y), 0, h - 1), x1 = clamp(Math.ceil(G.x + G.w), x0 + 1, w), y1 = clamp(Math.ceil(G.y + G.h), y0 + 1, h);
-      let sl = 0, sa = 0, sb = 0, sch = 0, ev = 0, et = 0, cnt = 0;
+      let sl = 0, sa = 0, sb = 0, sch = 0, ev = 0, et = 0, cnt = 0, spc = 0, gpx = 0;
       for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-        const i = y * w + x; sl += L0[i]; sa += A0[i]; sb += B0[i]; sch += CH[i]; cnt++;
+        const i = y * w + x; sl += L0[i]; sa += A0[i]; sb += B0[i]; sch += CH[i]; spc += spk[i]; cnt++;
+        if (A0[i] < -4 && B0[i] > -12) gpx++;
         const e = E[i]; et += e; if (Math.abs(GX[i]) > 1.5 * Math.abs(GY[i])) ev += e;
       }
+      const sparkle = spc / cnt;
       const mLs = sl / cnt, mAs = sa / cnt, mBs = sb / cnt, chaos = sch / cnt, vert = et ? ev / et : 0, edgeD = et / cnt / (meanE + 1e-6);
       // the light on it, compared with the frame around it
       let around = 0, an = 0;
@@ -583,11 +615,16 @@
         else if (blue && !above && vert < 0.45) noun = edgeD > 1.1 ? 'waves' : 'water';
         else if (green) noun = chaos > 0.3 ? 'trees' : 'greenery';
         else if (vert > 0.55 && chaos < 0.32 && edgeD > 0.9 && !earthy) noun = 'building';
-        else if (earthy && (G.h / h > 0.3 || vert > 0.5)) noun = G.h > G.w ? 'cliff face' : 'rock face';
+        else if (edgeD < 0.55) noun = 'wall';
+        else if (sparkle > 0.03 && gpx / cnt > 0.2) noun = 'tree';
+        else if (sparkle > 0.08 && mLs < 140) noun = 'lights';
+        else if (earthy && chaos > 0.15 && edgeD > 0.9 && (G.h / h > 0.3 || vert > 0.5) && horizon !== null) noun = G.h > G.w ? 'cliff face' : 'rock face';
         else if (earthy) noun = mLs > 150 ? 'sand' : 'rocks';
         else if (mLs > around * 1.6) noun = 'light';
         else noun = 'detail';
       }
+      if (noun === 'lights') light = light === 'backlit' ? '' : 'warm';
+      if (noun === 'tree' && sparkle > 0.08) light = 'lit';
       const name = (light && !(light === 'backlit' && noun === 'light') ? light + ' ' : '') + noun;
       // a short coaching line
       const short = noun.split(' ').slice(-1)[0];

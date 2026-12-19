@@ -290,7 +290,7 @@ async function startLive() {
     vid.srcObject = stream;
     try { await vid.play(); } catch (err) { /* iOS may need a tap; the Start camera button retries */ }
     live = true; huntStart = performance.now();
-    $('camHint').textContent = 'Hold steady. Tap the shutter when the box locks on.';
+    $('camHint').textContent = 'Hold steady. Tap anything to make it the subject.';
     $('zoomBadge').hidden = false;
     requestAnimationFrame(liveLoop);
   } catch (e) {
@@ -304,6 +304,7 @@ const sp = { x: 0, y: 0, w: 0, h: 0, vx: 0, vy: 0, vw: 0, vh: 0, on: false };
 const iouN = (p, q) => { const ix = Math.max(0, Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x)), iy = Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y)); const a = ix * iy; return a / (p.w * p.h + q.w * q.h - a); };
 // comfortable zoom: a photo keeps at least this many pixels on its long side, and the live view zooms 2.5x at most
 const MIN_PX = 1200;
+let focusPt = null, stillFocus = null;
 let autoShot = true, readyAt = 0, shotFired = false, readyAcc = 0, huntStart = performance.now();
 let liveTilt = null, alignedAt = 0, lockedAt = 0, lockStart = 0;
 let prevDet = { objects: [], faces: [] }, lastLook = 0, lock = 'search', searchStart = 0, bestSoFar = null, stable = 0, challenge = 0, lastDet = 0, detRes = { objects: [], faces: [] };
@@ -321,7 +322,8 @@ function liveAnalyze() {
       detRes = { objects: raw.objects.filter(seen), faces: raw.faces };
       prevDet = raw; lastDet = now;
     }
-    const res = Framer.analyze(vid, VW, VH, detRes, { M: 96, k: 1, live: true, minPx: MIN_PX });
+    if (focusPt && now - focusPt.at > 20000) focusPt = null;
+    const res = Framer.analyze(vid, VW, VH, detRes, { M: 96, k: 1, live: true, minPx: MIN_PX, focus: focusPt });
     liveRes = res;
     const best = res.list[0];
     if (best) {
@@ -449,6 +451,7 @@ function takeShot() {
   if (live && vid.videoWidth) {
     const fl = $('flash'); fl.classList.add('on'); requestAnimationFrame(() => requestAnimationFrame(() => fl.classList.remove('on')));
     const seed = aiOn && lb ? { ...lb } : null;
+    stillFocus = focusPt ? { x: focusPt.x, y: focusPt.y } : null;
     setSource(vid, vid.videoWidth, vid.videoHeight);
     review(seed, autoMode);
   } else $('camIn').click();
@@ -462,7 +465,17 @@ $('shootBtn').onclick = () => {
 $('camIn').onchange = e => { loadFile(e.target.files[0]); e.target.value = ''; };
 $('libIn').onchange = e => { loadFile(e.target.files[0]); e.target.value = ''; };
 $('startBtn').onclick = () => startLive();
-vf.addEventListener('click', () => { if (live && vid.paused) vid.play().catch(() => {}); });
+vf.addEventListener('click', e => {
+  if (live && vid.paused) { vid.play().catch(() => {}); return; }
+  if (!live || !vid.videoWidth || e.target.closest('button')) return;
+  // tap to pick the subject: turn the screen point into a point in the camera picture
+  const r = vf.getBoundingClientRect(), VW = vid.videoWidth, VH = vid.videoHeight, fw = vf.clientWidth, fh = vf.clientHeight;
+  const c = Math.max(fw / VW, fh / VH), ox = (fw - VW * c) / 2, oy = (fh - VH * c) / 2;
+  const bx = (e.clientX - r.left - lz.tx) / lz.k, by = (e.clientY - r.top - lz.ty) / lz.k;
+  focusPt = { x: clamp((bx - ox) / (VW * c), 0, 1), y: clamp((by - oy) / (VH * c), 0, 1), at: performance.now() };
+  target = null; sp.on = false; resetLock();
+  toast('Got it, framing that');
+});
 document.addEventListener('visibilitychange', () => { if (!document.hidden && live && vid.paused) vid.play().catch(() => {}); });
 $('sampleBtn').onclick = () => { drawSample(); review(null, autoMode); };
 
@@ -525,7 +538,7 @@ function review(seed, quick) {
     detCv.getContext('2d').drawImage(src, 0, 0, detCv.width, detCv.height);
     const det = Framer.detect(detCv, detCv.width, detCv.height);
     revDet = det; autoKey = '';
-    const res = Framer.analyze(src, W, H, det, { M: 176, k: 3, minPx: MIN_PX });
+    const res = Framer.analyze(src, W, H, det, { M: 176, k: 3, minPx: MIN_PX, focus: seed ? stillFocus : null });
     revLabel = res.label;
     let found = res.list;
     if (seed) {
@@ -832,7 +845,7 @@ $('outSave').onclick = async () => {
   toast('Downloaded');
 };
 $('outAgain').onclick = () => { $('out').hidden = true; if (outFrom === 'auto') openEditor(crop, true); };
-$('outNew').onclick = () => { $('out').hidden = true; resetLock(); show('cam'); };
+$('outNew').onclick = () => { $('out').hidden = true; focusPt = null; resetLock(); show('cam'); };
 
 addEventListener('resize', () => {
   if (!$('rev').hidden && W) { layoutRev(); wrap.style.transition = 'none'; placeRevBox(); requestAnimationFrame(() => wrap.style.transition = ''); }
