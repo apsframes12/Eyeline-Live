@@ -566,6 +566,13 @@
       if (gKind === 'people') noun = 'group';
       else if (gKind === 'face' || gKind === 'person') noun = 'person';
       else if (gKind !== 'blob' && group[0]) noun = nice(group[0].label).toLowerCase();
+      else if ((() => {
+        // a glowing sky over a dark land line: a ridge or skyline
+        const mid = (y0 + y1) / 2;
+        let up = 0, dn = 0, nu = 0, nd = 0;
+        for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const v = L0[y * w + x]; if (y < mid) { up += v; nu++; } else { dn += v; nd++; } }
+        return nu && nd && up / nu > dn / nd * 1.6 && dn / nd < 110;
+      })()) { noun = vert > 0.5 ? 'skyline' : 'mountain ridge'; if (warmth > 8 || light === 'golden' || light === 'lit' || light === 'warm') light = 'sunlit'; }
       else {
         const cy = (G.y + G.h / 2) / h, above = horizon !== null ? (G.y + G.h / 2) / h < horizon / h : cy < 0.4;
         const blue = mBs < -12, green = mAs < -8 && mBs > -10, earthy = mAs > 2 && mBs > 4 && mLs < 175;
@@ -582,7 +589,7 @@
       // a short coaching line
       const short = noun.split(' ').slice(-1)[0];
       let hint;
-      if (light === 'golden' || light === 'lit' || light === 'warm') hint = `Beautiful light, hold the ${noun.includes('cliff') ? 'cliff edge' : short}`;
+      if (light === 'golden' || light === 'lit' || light === 'warm' || light === 'sunlit') hint = noun.includes('ridge') ? 'Beautiful light on the ridge, stay there' : `Beautiful light, hold the ${noun.includes('cliff') ? 'cliff edge' : short}`;
       else if (light === 'backlit') hint = noun === 'person' || noun === 'group' ? 'Backlit, keep the bright sky behind them' : 'Backlit, keep the glow behind it';
       else if (noun === 'person') hint = 'Give them room to look into';
       else if (noun === 'group') hint = 'Keep every face in';

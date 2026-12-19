@@ -109,6 +109,12 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 .level.ok{background:var(--acc)}
 .guide{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
 .guide line{stroke:var(--acc);stroke-width:2.5;stroke-dasharray:6 6;stroke-linecap:round}
+@media(max-width:440px){.top h1{display:none}.top .pill{padding:8px 10px;font-size:13px}}
+.shutter.ready{border-color:var(--acc)}
+.shutter.ready span{animation:arm 1s linear forwards}
+@keyframes arm{from{transform:scale(1);background:var(--ink)}to{transform:scale(.82);background:var(--acc)}}
+.flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;z-index:20;transition:opacity .35s}
+.flash.on{opacity:.85;transition:none}
 .tag{position:absolute;left:0;top:0;padding:4px 9px;border-radius:8px;background:var(--acc);color:#1a0a06;font-size:12px;font-weight:800;white-space:nowrap;pointer-events:none;transition:opacity .3s}
 .tilt{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);padding:6px 12px;border-radius:99px;background:rgba(0,0,0,.6);font-size:13px;font-weight:700;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);white-space:nowrap}
 .ai{position:absolute;right:12px;top:12px;padding:6px 11px;border-radius:99px;background:rgba(0,0,0,.6);font-size:12px;font-weight:700;color:var(--acc2);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
@@ -127,7 +133,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 <section id="cam" class="screen">
   <div class="top">
     <div class="logo"><i></i><h1>Eyeline <span style="color:var(--acc)">Live</span></h1></div>
-    <div style="display:flex;gap:6px"><button id="aiBtn" class="pill on" aria-pressed="true">AI frame</button><button id="autoBtn" class="pill on" aria-pressed="true">Auto edit</button></div>
+    <div style="display:flex;gap:6px"><button id="aiBtn" class="pill on" aria-pressed="true">AI frame</button><button id="autoBtn" class="pill on" aria-pressed="true">Auto edit</button><button id="shootBtn" class="pill on" aria-pressed="true">Auto shot</button></div>
   </div>
   <div class="vf" id="vf">
     <div id="liveWrap" hidden><video id="vid" playsinline muted autoplay></video><div id="liveBox" class="box" style="opacity:0"></div></div>
@@ -228,6 +234,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 </div>
 
 <div class="toast" id="toast"></div>
+<div class="flash" id="flash"></div>
 
 <script src="framer.js"></script>
 <script src="autoedit.js"></script>
@@ -295,9 +302,10 @@ async function startLive() {
 let target = null, liveRes = null, busy = false, lastT = 0;
 const sp = { x: 0, y: 0, w: 0, h: 0, vx: 0, vy: 0, vw: 0, vh: 0, on: false };
 const iouN = (p, q) => { const ix = Math.max(0, Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x)), iy = Math.max(0, Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y)); const a = ix * iy; return a / (p.w * p.h + q.w * q.h - a); };
+let autoShot = true, readyAt = 0, shotFired = false;
 let liveTilt = null, alignedAt = 0, lockedAt = 0, lockStart = 0;
 let prevDet = { objects: [], faces: [] }, lastLook = 0, lock = 'search', searchStart = 0, bestSoFar = null, stable = 0, challenge = 0, lastDet = 0, detRes = { objects: [], faces: [] };
-function resetLock() { alignedAt = 0; lockedAt = 0; lockStart = performance.now(); lock = 'search'; searchStart = 0; bestSoFar = null; stable = 0; challenge = 0; }
+function resetLock() { readyAt = 0; shotFired = false; $('shutter').classList.remove('ready'); alignedAt = 0; lockedAt = 0; lockStart = performance.now(); lock = 'search'; searchStart = 0; bestSoFar = null; stable = 0; challenge = 0; }
 function liveAnalyze() {
   const VW = vid.videoWidth, VH = vid.videoHeight;
   if (!VW || busy) return;
@@ -393,6 +401,14 @@ function liveLoop(t) {
     else if (liveTilt !== null && Math.abs(liveTilt) > 1.5) coach = `Level the phone, it\u2019s tilted ${Math.abs(liveTilt).toFixed(1)}°`;
     else if (!zoomIn && dirs.length) coach = `Move ${dirs.join(' and ')} toward the ${target.name || 'subject'}`;
     else coach = target.hint || 'Hold steady';
+    // ready: zoomed in on the frame, the zoom has settled and the frame is steady
+    const steady = Math.abs(sp.vx) + Math.abs(sp.vy) < 0.05 && Math.abs(lz.k - k) < 0.06 * k;
+    const placed = alignedAt || nowT - lockedAt > 4000;
+    if (zoomIn && steady && placed) { if (!readyAt) readyAt = nowT; } else readyAt = 0;
+    const ready = readyAt && nowT - readyAt > 600;
+    if (ready) { tag.textContent = `${target.name || target.label || 'Subject'}  ·  Ready`; if (autoShot) coach = target.hint || 'Stay there'; }
+    $('shutter').classList.toggle('ready', !!(ready && autoShot && !shotFired));
+    if (ready && autoShot && !shotFired && nowT - readyAt > 1600) { shotFired = true; $('shutter').classList.remove('ready'); takeShot(); }
     $('camHint').textContent = coach;
   }
   // level line follows the horizon
@@ -417,12 +433,19 @@ $('aiBtn').onclick = () => {
   $('aiBtn').classList.toggle('on', aiOn);
   $('aiBtn').setAttribute('aria-pressed', aiOn);
 };
-$('shutter').onclick = () => {
+function takeShot() {
   if (live && vid.videoWidth) {
+    const fl = $('flash'); fl.classList.add('on'); requestAnimationFrame(() => requestAnimationFrame(() => fl.classList.remove('on')));
     const seed = aiOn && lb ? { ...lb } : null;
     setSource(vid, vid.videoWidth, vid.videoHeight);
     review(seed, autoMode);
   } else $('camIn').click();
+}
+$('shutter').onclick = () => takeShot();
+$('shootBtn').onclick = () => {
+  autoShot = !autoShot; readyAt = 0; $('shutter').classList.remove('ready');
+  $('shootBtn').classList.toggle('on', autoShot); $('shootBtn').setAttribute('aria-pressed', autoShot);
+  toast(autoShot ? 'Auto shot on: it takes the picture when the frame is ready' : 'Auto shot off: you tap the shutter');
 };
 $('camIn').onchange = e => { loadFile(e.target.files[0]); e.target.value = ''; };
 $('libIn').onchange = e => { loadFile(e.target.files[0]); e.target.value = ''; };
@@ -537,11 +560,13 @@ const FL = [
   ['Honey', { warm: 16, sat: 6, fade: 8, th: [12, 6, -8], ts: [4, 0, -4] }],
   ['Sienna', { warm: 10, sat: -20, con: 6, fade: 16, ts: [10, 3, -6] }],
   ['Coast', { warm: -8, vib: 12, con: 6, ts: [-4, 3, 10], th: [2, 4, 6] }],
+  ['Dusk', { con: 8, bri: -4, sat: -4, ts: [-6, 0, 14], th: [12, 6, -4] }],
+  ['Clean', { bri: 4, con: -4, warm: -4, sat: -6, fade: 6 }],
   ['Vivid', { sat: 22, con: 12 }],
   ['Mono', { sat: -100, con: 8 }], ['Noir', { sat: -100, con: 40, bri: -6 }]
 ];
 let adj = { bri: 0, con: 0, sh: 0, hl: 0, vib: 0, sat: 0, warm: 0, fade: 0 }, flt = 0, pvBase = null, tab = 'adj';
-const LOOK_FOR = { Sunset: 'Honey', Landscape: 'Coast', Nature: 'Coast', Night: 'Cine', 'Flat light': 'Cine', Portrait: 'Sienna', 'Group portrait': 'Sienna', Food: 'Vivid', Bright: 'Coast', Backlit: 'Original', Everyday: 'Original' };
+const LOOK_FOR = { Sunset: 'Honey', Landscape: 'Coast', Nature: 'Coast', Night: 'Dusk', 'Flat light': 'Cine', Portrait: 'Sienna', 'Group portrait': 'Sienna', Food: 'Vivid', Bright: 'Coast', Backlit: 'Original', Everyday: 'Clean' };
 let userLook = false, autoMode = true, auto = null, autoUse = true, autoKey = '', revDet = { objects: [], faces: [] };
 
 $('sliders').innerHTML = SL.map(([k, l]) => `<label class="sl" for="s-${k}"><span>${l}</span><input type="range" id="s-${k}" min="${k === 'fade' ? 0 : -100}" max="100" value="0"><output id="o-${k}">0</output></label>`).join('');
