@@ -220,7 +220,7 @@
     } else {
       // no detected subject: use the strongest saliency blob
       let best = null;
-      for (const f of [0.18, 0.26, 0.36]) {
+      for (const f of [0.05, 0.09, 0.15]) {
         const bw = Math.round(w * Math.sqrt(f)), bh = Math.round(h * Math.sqrt(f)), st = Math.max(1, Math.round(Math.min(w, h) / 20));
         for (let y = 0; y + bh <= h; y += st) for (let x = 0; x + bw <= w; x += st) {
           const m = sumR(T0, x, y, x + bw, y + bh), sc2 = m / Math.pow(bw * bh, 0.75);
@@ -313,9 +313,9 @@
     // how clean the whole scene is around the subject: very clean scenes can take a smaller subject
     const bgAll = (sum(TS, 0, 0, w, h) - gSalD * G.w * G.h) / Math.max(1, n - G.w * G.h);
     const minimal = bgAll / (gSalD + 1e-6) < 0.25;
-    const targets = { face: 0.2, person: 0.3, people: 0.36, animal: 0.3, vehicle: 0.32, object: 0.26, weak: 0.3, blob: 0.24 };
+    const targets = { face: 0.42, person: 0.58, people: 0.55, animal: 0.5, vehicle: 0.5, object: 0.48, weak: 0.4, blob: 0.45 };
     let tgt = targets[gKind] || 0.26;
-    if (minimal) tgt *= 0.62;
+    if (minimal) tgt *= 0.82;
     const lnT = Math.log(tgt);
     const groupHead = group.map(s => s.head).filter(Boolean);
     const headTop = groupHead.length ? Math.min(...groupHead.map(b => b.y)) : null;
@@ -358,7 +358,7 @@
       if (comp < 0.04) return 0;
       // 2. subject size
       const aG = inter(G, x, y, cw, ch), r = aG / area;
-      const size = Math.exp(-((Math.log(r + 1e-4) - lnT) ** 2) / (2 * 0.55 * 0.55));
+      const size = Math.exp(-((Math.log(r + 1e-4) - lnT) ** 2) / (2 * 0.5 * 0.5));
       // 3. placement on power points, with room in the direction a face looks
       const pts = hasFace || gKind === 'person' || gKind === 'people'
         ? [[1 / 3, 1 / 3, 1], [2 / 3, 1 / 3, 1], [0.5, 0.33, 0.92], [1 / 3, 0.4, 0.9], [2 / 3, 0.4, 0.9]]
@@ -427,8 +427,10 @@
       const bal = 1 - 0.3 * Math.max(0, Math.abs(mx - 0.5) - 0.22) / 0.28;
       // 12. keep enough pixels
       const s = Math.sqrt(area / n);
-      const res = s < (live ? 0.4 : 0.3) ? Math.pow(s / (live ? 0.4 : 0.3), 0.8) : 1;
-      const total = Math.pow(comp, 1.5) * Math.pow(size, 0.9) * Math.pow(place, 0.8) * Math.pow(head, 0.6) * Math.pow(clutter, 0.8) * border * Math.pow(sep, 0.6) * Math.pow(expo, 0.5) * hz * ll * Math.pow(bal, 0.4) * res;
+      const res = s < (live ? 0.24 : 0.17) ? Math.pow(s / (live ? 0.24 : 0.17), 0.8) : 1;
+      // prefer the decisive, tighter frame when two crops are otherwise close
+      const tight = Math.pow(1 - 0.55 * s, 0.6);
+      const total = Math.pow(comp, 1.5) * Math.pow(size, 0.9) * Math.pow(place, 0.8) * Math.pow(head, 0.6) * Math.pow(clutter, 0.8) * border * Math.pow(sep, 0.6) * Math.pow(expo, 0.5) * hz * ll * Math.pow(bal, 0.4) * res * tight;
       if (parts) Object.assign(parts, { comp, cut, size, place, pp, u, v, head, clutter, sep: sepRaw, expo, hz, hzGood, llq, bal });
       return total;
     }
@@ -460,7 +462,7 @@
     };
     for (const [ar, label] of aspects) {
       const maxW = Math.min(w, h * ar);
-      for (let s = 0.28; s <= 1.0001; s += live ? 0.08 : 0.05) {
+      for (let s = live ? 0.2 : 0.14; s <= 1.0001; s += live ? 0.07 : 0.04) {
         const cw = Math.round(maxW * s), ch = Math.round(cw / ar);
         if (cw < 10 || ch < 10 || cw > w || ch > h) continue;
         const xa = Math.max(0, Math.floor(anchor[0] - 0.9 * cw)), xb = Math.min(w - cw, Math.ceil(anchor[0] - 0.1 * cw));

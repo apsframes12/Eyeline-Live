@@ -314,7 +314,7 @@ function liveLoop(t) {
     const c = Math.max(fw / VW, fh / VH), ox = (fw - VW * c) / 2, oy = (fh - VH * c) / 2;
     const bx = ox + lb.x * VW * c, by = oy + lb.y * VH * c, bw = lb.w * VW * c, bh = lb.h * VH * c;
     Object.assign(liveBox.style, { left: bx + 'px', top: by + 'px', width: bw + 'px', height: bh + 'px', opacity: aiOn ? 1 : 0 });
-    const k = aiOn ? clamp(Math.min(fw / bw, fh / bh) * 0.85, 1, 2.5) : 1;
+    const k = aiOn ? clamp(Math.min(fw / bw, fh / bh) * 0.92, 1, 4) : 1;
     let tx = fw / 2 - k * (bx + bw / 2), ty = fh / 2 - k * (by + bh / 2);
     tx = clamp(tx, fw - k * fw, 0); ty = clamp(ty, fh - k * fh, 0);
     lz = { k: lz.k + (k - lz.k) * 0.08, tx: lz.tx + (tx - lz.tx) * 0.08, ty: lz.ty + (ty - lz.ty) * 0.08 };
