@@ -308,6 +308,18 @@
       anchor = m2 > 0 ? [mx2 / m2, my2 / m2] : [G.x + G.w / 2, G.y + G.h / 2];
       if (focus) { anchor = [(anchor[0] + focus[0]) / 2, (anchor[1] + focus[1]) / 2]; if (focus[0] < G.x || focus[0] > G.x + G.w || focus[1] < G.y || focus[1] > G.y + G.h) G = clipBox({ x: Math.min(G.x, focus[0] - 2), y: Math.min(G.y, focus[1] - 2), w: Math.max(G.x + G.w, focus[0] + 2) - Math.min(G.x, focus[0] - 2), h: Math.max(G.y + G.h, focus[1] + 2) - Math.min(G.y, focus[1] - 2) }); }
     }
+    // a person the photo already cuts off (their body runs out of the frame) is a portrait:
+    // frame the head and shoulders instead of keeping the whole cut-off body
+    let portraitCut = false;
+    if (G && (gKind === 'person' || gKind === 'people') && (G.w * G.h) / n > 0.3 && G.y + G.h >= h * 0.99) {
+      const heads = group.map(s => s.head).filter(Boolean);
+      if (heads.length) {
+        let x0 = w, y0 = h, x1 = 0, y1 = 0;
+        for (const b of heads) { x0 = Math.min(x0, b.x - b.w * 0.35); x1 = Math.max(x1, b.x + b.w * 1.35); y0 = Math.min(y0, b.y - b.h * 0.08); y1 = Math.max(y1, b.y + b.h * 1.55); }
+        const SB = clipBox({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+        if (SB.w * SB.h < G.w * G.h * 0.85) { G = SB; portraitCut = true; }
+      }
+    }
     // boost saliency where the detectors found things, so balance and clutter see them
     const maxImp = subs.length ? subs[0].imp : 1;
     for (const s of subs) {
@@ -397,6 +409,9 @@
     // a big subject is the picture: frame around it rather than inside it
     const gFrac = (G.w * G.h) / n;
     if (gFrac > 0.3) tgt = Math.max(tgt, Math.min(0.8, gFrac * 1.15));
+    // close in on detected subjects: fill more of the frame and leave less empty space around them
+    tgt = Math.min(0.85, tgt * (gKind === 'blob' ? 1.15 : 1.15));
+    if (portraitCut) tgt = Math.max(tgt, 0.7);
     const lnT = Math.log(tgt);
     const groupHead = group.map(s => s.head).filter(Boolean);
     const headTop = groupHead.length ? Math.min(...groupHead.map(b => b.y)) : null;
@@ -407,7 +422,7 @@
       let u = (anchor[0] - x) / cw, v = (anchor[1] - y) / ch;
       // a whole person or a whole group in frame is placed by their body, not by their eyes
       let bodyShot = false;
-      if ((gKind === 'person' || gKind === 'people') && G.y + G.h < h * 0.985 && inter(G, x, y, cw, ch) / (G.w * G.h) > 0.93 && G.h / ch > 0.6) { u = (G.x + G.w / 2 - x) / cw; v = (G.y + G.h / 2 - y) / ch; bodyShot = true; }
+      if (!portraitCut && (gKind === 'person' || gKind === 'people') && G.y + G.h < h * 0.985 && inter(G, x, y, cw, ch) / (G.w * G.h) > 0.93 && G.h / ch > 0.6) { u = (G.x + G.w / 2 - x) / cw; v = (G.y + G.h / 2 - y) / ch; bodyShot = true; }
       // 1. completeness: nothing important cut off
       let comp = 1, cut = '';
       for (const s of subs) {
@@ -419,7 +434,8 @@
         }
         if (s.kind === 'person') {
           const f = inter(s, x, y, cw, ch) / (s.w * s.h);
-          if (inG) {
+          if (inG && portraitCut) { /* body already cut by the photo: only the head has to stay whole */ }
+          else if (inG) {
             if (f < 0.97) {
               const yc = (y + ch - s.y) / s.h;
               if (yc < 0.98) {
